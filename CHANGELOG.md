@@ -65,6 +65,9 @@ All notable changes to k8s-aibom are documented here. The format follows
   in `imageID` in that case; a status whose `imageID` is a bare ID too,
   or names another image, is still skipped.
 
+- The no-op CRD update integration test checks events for the watch it
+  exercises, so another watch finishing startup cannot fail it (#428).
+
 - **NIMService model locators keep their `spec.env` index past a
   malformed entry.** A `spec.env` entry that was not an object or did
   not decode was recorded and dropped from the list, so every later
@@ -72,6 +75,13 @@ All notable changes to k8s-aibom are documented here. The format follows
   the wrong index (`spec.env[0](NIM_MODEL_NAME)` for the entry at
   `spec.env[1]`). The entry is now left in place with no stated value,
   as `spec.args` already does (#430).
+
+- **`aibom_pod_info` lists only the pods a Job or CronJob owns.** The
+  Job and CronJob reconcilers added a Pod built from the pod template to
+  the workload's pods. No scraper read it, but the identity series did,
+  so every Job and CronJob AIBOM published an `aibom_pod_info` series
+  with `pod=""` next to its real pods. That series joins to no pod. The
+  template Pod is no longer added.
 
 - **The controller no longer risks a 30-second hang on shutdown.**
   controller-runtime v0.24's default priority queue can deadlock while a
@@ -121,6 +131,19 @@ All notable changes to k8s-aibom are documented here. The format follows
   frontend, all and ep images and their nightlies, `flowiseai/flowise-worker`,
   `deepset/haystack-cpu`, `-gpu` and `-m1`, `rayproject/ray-ml` and
   `ray-llm`, and `huggingface/accelerate-cpu` and `-gpu`.
+
+- **Dynamo and KServe fields of the wrong type are recorded, not read as
+  absent.** A DynamoGraphDeployment `spec.components` or component
+  `roles` that is not a list, or a DynamoComponentDeployment `spec` that
+  is not an object, dropped every component or role under it without an
+  extraction error, where DisaggregatedSet already records a
+  `spec.roles` that is not a list. A KServe InferenceService
+  `storageUri`, `runtime`, `modelFormat` (or its `name` or `version`) or
+  `serviceAccountName` of the wrong type dropped the declared model or
+  runtime the same way. Each is now recorded as an extraction error
+  (`spec.components: not a list; skipped`,
+  `spec.predictor.model.storageUri: not a string (int64); skipped`) and
+  the rest of the CR is still read.
 
 ## [1.7.0] - 2026-11-24
 
