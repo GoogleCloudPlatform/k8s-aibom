@@ -1,11 +1,13 @@
 # Design 009: agent-sandbox lens — Agent Sandbox and OpenShell `Sandbox` coverage
 
-Status: Draft, 2026-11-25. Tracks #330; targets the v1.8 train. Review
-window: one week from the opening of the PR (GOVERNANCE.md). Review
-from Agent Sandbox and OpenShell maintainers, and from anyone running
-either on GKE or OpenShift AI, is invited, in particular on the unit of
-inventory (§1, open question 1), where this note departs from the shape
-sketched in #330.
+Status: Draft, 2026-11-25; updated 2026-11-28 after the maintainer
+review on #427 answered the four open questions (see Resolved
+questions). Tracks #330; targets the v1.8 train. Review window: one
+week from the opening of the PR (GOVERNANCE.md), closing 2026-12-02;
+the note merges then if no objection arrives from the Agent Sandbox or
+OpenShell side. Review from their maintainers, and from anyone running
+either on GKE or OpenShift AI, is still invited until the window
+closes; §1 is where this note departs from the shape sketched in #330.
 
 ## Context
 
@@ -109,8 +111,8 @@ upstream ownership model does not support either as a root:
   A per-Sandbox document therefore keeps its identity across adoption
   and is rebuilt once at adoption.
 - Each idle replica of a warm pool is its own Sandbox with its own Pod,
-  so a pool of N replicas yields N documents while they sit idle (open
-  question 2).
+  so a pool of N replicas yields N documents while they sit idle
+  (resolved question 2).
 
 The AIBOM is named by `AIBOMNameForWorkload("agents.x-k8s.io",
 "Sandbox", name)`, as for every other kind.
@@ -135,7 +137,7 @@ The AIBOM is named by `AIBOMNameForWorkload("agents.x-k8s.io",
   states that a sandbox is an agent execution environment; Agent
   Sandbox itself also ships reinforcement-learning sandboxes (the
   `agent-sandbox-gymnasium` RLlib example), which would be labelled
-  `agent` too. Open question 4 puts the alternative.
+  `agent` too. Resolved question 4 keeps this.
 - Component order: the `agent.spec` components come before the declared
   `agent-sandbox` component, so the status summary's first runtime is a
   detected framework when there is one, and `agent-sandbox` otherwise.
@@ -149,6 +151,8 @@ The AIBOM is named by `AIBOMNameForWorkload("agents.x-k8s.io",
   policy, isolation or the gateway. `sandbox-name` and
   `sandbox-workspace` are not recorded: #330 does not ask for them, and
   reviewers who want them should say so.
+- The rolled-up Pods of a Sandbox appear in `aibom_pod_info`
+  (Design 011, #413), like those of every other tracked kind.
 - Implementation: a `Sandbox` scraper that maps `spec.podTemplate` onto
   a `PodTemplateSpec` (labels, annotations, `PodSpec`) and runs two
   existing extractions over it with `spec.podTemplate.spec` as the
@@ -184,14 +188,35 @@ The AIBOM is named by `AIBOMNameForWorkload("agents.x-k8s.io",
 
 Added to `config/rbac/role.yaml` and the Helm ClusterRole, with the
 same upgrade note shape as #226. No rule is added for
-`extensions.agents.x-k8s.io`. The ownership walk
-(`resolveTrackedOwner`) issues a GET for every controller owner,
-tracked or not, so each reconcile of a claimed or pooled Sandbox sends
-one GET that the shipped RBAC denies. The walk then ends as unresolved:
-the Sandbox is still reported as a root, as the walk guarantees, and
-the reconcile is counted as `rollup_unresolved`. The owner fact comes
-from the Sandbox's own owner reference and does not need the fetch.
-Open question 3 weighs this against two more `get` rules.
+`extensions.agents.x-k8s.io`, and none is needed. Two walks can follow
+a controller owner reference into that group today.
+`resolveTrackedOwner` fetches every owner on every reconcile. The
+pod-to-root mapping `EnqueueRootForPod`, used by the Pod watches of
+CronJob and of every supervised kind, fetches every owner below the
+watching kind on Pod creation, deletion and digest changes. (The
+apps/v1 kinds map Pods through `EnqueueWorkloadForPod`, which follows
+only ReplicaSets.) For a claimed or pooled Sandbox the first would send
+a denied GET on every reconcile, which at pool sizes is audit-log
+noise. The second, once this note grants `get` on `sandboxes`, would
+fetch the Sandbox and then send a denied GET for the claim on every
+such Pod event, once per watching kind. Granting `get` on claims
+instead would pull objects that can carry env values into memory for
+no recorded fact.
+
+The implementation PR therefore changes both walks to end at a
+controller owner whose API group is `extensions.agents.x-k8s.io`
+without fetching it. For `resolveTrackedOwner` the Sandbox is then the
+root: no request is sent, no permission is added, and the reconcile is
+not counted as `rollup_unresolved`. `EnqueueRootForPod` maps such a
+chain to nothing, as it does for any chain that does not reach the
+watching kind. The owner fact comes from the Sandbox's own owner
+reference. The stop covers that one group; every other controller
+owner is still fetched as today, and in `resolveTrackedOwner`
+identity-checked as Design 005 describes (resolved question 3). This
+amends Design 005 §1 and its implementation note on the Pod source,
+and the ownership paragraph of `docs/external-crd-versions.md`, which
+describe walks that read every owner; the implementation PR updates
+all three.
 
 ### 5. Secrets and credentials
 
@@ -201,10 +226,10 @@ resolved; the Sandbox scraper does not run the env and arg model
 extraction. This matters more here than for a Deployment: a claim's env
 values can be copied as literals into the Sandbox's pod template, so
 they are in the object the lens reads. They must never reach a
-document, a status, a log line or a sink. A cluster whose own RBAC lets
-k8s-aibom read `SandboxClaim` objects puts claim env values in the
-controller's memory through the ownership walk; nothing from them is
-recorded either.
+document, a status, a log line or a sink. Because neither ownership
+walk fetches an owner in `extensions.agents.x-k8s.io` (§4), claim
+objects do not enter the controller's memory, even in a cluster whose
+own RBAC would allow k8s-aibom to read them.
 
 ### Fixture
 
@@ -222,7 +247,7 @@ both projects' samples.
 | Sandbox CRD absent | kind not registered (log), as every third-party kind; a later install starts the watch (#226) |
 | Sandbox CRD present, v1beta1 not served (Agent Sandbox ≤ v0.4) | not a usable candidate under #226; no Sandbox AIBOMs |
 | Sandbox watch unhealthy | Design 004: Degraded for `Sandbox` only; existing AIBOMs kept |
-| claimed or pooled Sandbox | reported as a root; one denied owner GET per reconcile, counted `rollup_unresolved`; owner property from the Sandbox's own reference |
+| claimed or pooled Sandbox | reported as a root; the ownership walk stops at the `extensions.agents.x-k8s.io` owner without a GET, so no denied request and no `rollup_unresolved` count; owner property from the Sandbox's own reference |
 | Sandbox suspended (Pod terminated) | document kept; container digests unresolved while no Pod exists |
 | pod template fails to decode | recorded on the document's errors, no components from it (the Dynamo precedent) |
 
@@ -233,15 +258,22 @@ both projects' samples.
   `agent-sandbox` component and category `agent` with and without an
   agent image match (a signal-free Sandbox still gets a document);
   component order and the summary's runtime; each property present only
-  when its source is; no env value, literal or claim-injected, appears
-  in the output; the apps/v1 `agent.spec` locators are unchanged;
-  byte-determinism.
+  when its source is; no env value, literal or claim-injected, reaches
+  a document, a status, a log line or a sink (the sink case asserted on
+  its own); the apps/v1 `agent.spec` locators are unchanged;
+  byte-determinism; for each of `resolveTrackedOwner` and
+  `EnqueueRootForPod` (the latter for a watching kind other than
+  `Sandbox`, since a Sandbox's own Pod watch stops at the Sandbox), a
+  counting client sees no GET in `extensions.agents.x-k8s.io` for a
+  claim- or pool-owned Sandbox, and an owner in any other group is
+  still fetched (and, by `resolveTrackedOwner`, UID-checked).
 - Envtest, claim path: a `Sandbox` whose controller owner is a claim
   and which controls a Pod produces one AIBOM, category `agent`, the
   digest from the Pod's status on the container Component,
   `k8s-aibom:sandbox:owner` = `SandboxClaim/<name>`,
-  `k8s-aibom:sandbox:template` from the annotation, and the
-  `rollup_unresolved` count for the denied owner read.
+  `k8s-aibom:sandbox:template` from the annotation, no GET for the
+  claim and no `rollup_unresolved` count, and the Pod in
+  `aibom_pod_info`.
 - Envtest, warm pool: a pool-owned Sandbox is reported with the pool as
   owner; after the owner reference moves to a claim, the same AIBOM
   records the claim and no second document appears.
@@ -260,7 +292,11 @@ both projects' samples.
   renders sandboxes into (one shared namespace by default, one per
   workspace in its managed and operator modes) need the opt-in like
   any other namespace; the evidence note states how they were opted
-  in.
+  in. The same note measures the cost of about a thousand idle
+  warm-pool replicas: reconciles, status writes and sink emissions,
+  with #426's throttling of timestamp-only status writes in place, and
+  includes at least one replica whose scrape reports extraction
+  errors, since #426 does not throttle its writes.
 
 ## Rollout
 
@@ -270,39 +306,52 @@ documented in the taxonomy and in `docs/external-crd-versions.md`. No
 change to the `AIBOM` API. An empty `spec.discovery.workloadKinds`
 means every known kind, so on upgrade `Sandbox` is reported without a
 configuration change wherever the CRD exists and the namespace is opted
-in; the CHANGELOG says so. One implementation PR after the review
-window closes.
+in; the CHANGELOG says so. The implementation PR adds to
+`docs/external-crd-versions.md` that `spec.discovery.workloadKinds` is
+the way to exclude the kind, and
+that excluding it drops every Sandbox document, claimed and direct
+ones included: there is no per-pool filter.
+One implementation PR after the review window closes.
 
-## Open questions
+## Resolved questions (maintainer review on #427, 2026-11-28)
 
-1. **Unit of inventory.** #330 proposes the `SandboxTemplate` or
-   `SandboxClaim`; this note proposes the `Sandbox` for the reasons in
-   §1. A claim-rooted document is possible but needs a new path that
-   reads an owned object's spec; reviewers who prefer it should say so.
-2. **Unclaimed warm-pool sandboxes.** They run the agent image in a
-   live Pod, so this note reports them, one document per idle replica,
-   with the pool as owner. Each is a root, so each costs a reconcile
-   with a namespace-wide descendant listing, an `AIBOM` object and a
-   sink emission; Agent Sandbox's own sizing comments mention pools of
-   about 1–2k replicas. This cost is not measured here. Suppressing
-   idle sandboxes until claimed would hide running Pods; reviewers who
-   run large pools should say which they prefer. The cost above counts
-   documents, not reconciles: every further reconcile of a replica
-   repeats the namespace-wide listing and the denied owner GET (§4)
-   and, today, writes status. #426 (an open PR fixing #409) would cap
-   those writes at one every five minutes while only the timestamp
-   changes; a replica whose scrape reports extraction errors still
-   writes on every reconcile, because its error counter changes.
-3. **Denied owner reads for claimed and pooled sandboxes.** Adding
-   `get` on `sandboxclaims` and `sandboxwarmpools`
-   (`extensions.agents.x-k8s.io`) would let the walk finish cleanly and
-   end the denied GET per reconcile, at the cost of two rules and of
-   fetching claim objects, which can carry env values. This note leaves
-   them out.
-4. **Category from the kind.** Agent Sandbox describes itself as
-   managing "isolated, stateful, singleton workloads, ideal for use
-   cases like AI agent runtimes and reinforcement learning". This note
-   follows #330 and reports every Sandbox as `agent`. The alternative
-   follows Conservative detection: category `agent` only with an agent
-   signal, and no document for a signal-free Sandbox, which then also
-   loses its image and digest inventory.
+The review checked the main correction against Agent Sandbox v1.0.12:
+only `Sandbox` is in `agents.x-k8s.io`; the claim, template and
+warm-pool CRDs are in `extensions.agents.x-k8s.io`.
+
+1. **Unit of inventory: `Sandbox`.** Agreed for the reasons in §1: a
+   template owns nothing and is shared, a claim has no pod template,
+   and the Sandbox carries the spec, controls the Pod in all three
+   paths and keeps its identity across warm-pool adoption.
+2. **Unclaimed warm-pool sandboxes: reported.** They run the agent
+   image in a live Pod, so hiding them would hide running workloads.
+   Each idle replica is a root: a reconcile with a namespace-wide
+   descendant listing, an `AIBOM` object and a sink emission, and
+   every further reconcile repeats the listing. Agent Sandbox's own
+   sizing comments mention pools of about 1–2k replicas. #426
+   (merged 2026-11-25, fixing #409) caps timestamp-only status writes
+   at one every five minutes; a replica whose scrape reports
+   extraction errors still writes on every reconcile, because its
+   error counter changes. Two conditions for the implementation: the
+   evidence note measures the cost at about a thousand idle replicas
+   (reconciles, status writes, sink emissions), and the documentation
+   says that `spec.discovery.workloadKinds` is the way to exclude the
+   kind (Rollout). This note adds a replica with extraction errors to
+   that measurement (Testing).
+3. **Denied owner reads: neither option as first proposed.** The walk
+   does not fetch owners in `extensions.agents.x-k8s.io` at all (§4,
+   §5, Degradation), so there is no denied GET per reconcile, no extra
+   `get` rule and no `rollup_unresolved` count for this case. This
+   note applies the rule to both walks that can reach such an owner,
+   the reconcile walk and the pod-to-root mapping.
+4. **Category from the kind: as proposed.** The operator chose a
+   sandbox kind, and a declared `agent-sandbox` runtime from
+   `crd_field` is a true statement about the workload (the NIMService
+   precedent). The declared name says what was chosen, never which
+   agent runs (§2).
+
+Two additions for the implementation PR, folded into §2 and Testing:
+the Sandbox's rolled-up Pods appear in `aibom_pod_info` (Design 011,
+#413), and the test that a claim-injected literal env value never
+reaches a document, a status, a log line or a sink covers the sink
+case explicitly.
