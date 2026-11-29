@@ -137,6 +137,8 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "k8s-aibom.aibom.k8saibom.dev",
+		// Classic workqueue until controller-runtime v0.25 (#417).
+		Controller: controller.ManagerControllerOptions(),
 	})
 	if err != nil {
 		log.Error(err, "unable to construct manager")
@@ -294,6 +296,19 @@ func main() {
 	// shared cache.
 	fanout := &controller.AllowlistFanout{Reader: mgr.GetAPIReader()}
 	fanout.Bind(configStore)
+	// InferencePool membership (Design 007 §2): a read-only pool view
+	// whose watch the supervisor starts while the CRD is Ready, and
+	// which re-enqueues affected workloads through the fan-out.
+	pools := controller.NewInferencePoolView(mgr.GetConfig(), fanout, configStore)
+	if err := mgr.Add(pools); err != nil {
+		log.Error(err, "unable to add InferencePool view")
+		os.Exit(1)
+	}
+	// aibom_workloads_total, recounted from the cached AIBOMs (#398).
+	if err := mgr.Add(controller.NewWorkloadsGauge(mgr.GetClient())); err != nil {
+		log.Error(err, "unable to add workloads gauge")
+		os.Exit(1)
+	}
 
 	inferenceBase := controller.WorkloadReconciler{
 		Client:            mgr.GetClient(),
@@ -307,6 +322,7 @@ func main() {
 		ControllerVersion: controllerVersion,
 		Tracked:           tracked,
 		Fanout:            fanout,
+		Pools:             pools,
 		// One observer for every kind: the NamespaceObserved event
 		// counts a namespace's workloads across kinds (#106).
 		Observer: controller.NewNamespaceObserver(mgr.GetEventRecorderFor("k8s-aibom")), //nolint:staticcheck
@@ -334,6 +350,12 @@ func main() {
 	dsetBase := inferenceBase
 	dsetBase.Scraper = scraper.NewDisaggregatedSetScraper(sigVerifier)
 
+	// Design 011: forget a deleted AIBOM's identity series when the
+	// workload reconcilers never see the deletion (owner GC).
+	if err := (&controller.AIBOMInfoGCReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		log.Error(err, "unable to set up AIBOMInfoGCReconciler")
+		os.Exit(1)
+	}
 	if err := (&controller.DeploymentReconciler{WorkloadReconciler: inferenceBase}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "unable to set up DeploymentReconciler")
 		os.Exit(1)
@@ -374,6 +396,7 @@ func main() {
 			(&controller.NIMServiceReconciler{WorkloadReconciler: nimBase}).Watch(),
 			(&controller.LeaderWorkerSetReconciler{WorkloadReconciler: lwsBase}).Watch(),
 			(&controller.DisaggregatedSetReconciler{WorkloadReconciler: dsetBase}).Watch(),
+			pools.Watch(),
 		}, nil); err != nil {
 		log.Error(err, "unable to set up third-party watches")
 		os.Exit(1)

@@ -213,7 +213,7 @@ down to managed Pods) is triggered.
 | Path | Used as |
 |---|---|
 | `spec.backendFramework` (enum `sglang` \| `vllm` \| `trtllm`) | Runtime application Component, **declared**; `trtllm` is recorded as runtime `tensorrt-llm` so it matches the pattern table's name for the same runtime image |
-| `spec.components[i].name`, `spec.components[i].type` | `k8s-aibom:dynamo:component:name` / `k8s-aibom:dynamo:component:type` properties on every Component extracted from that graph component; graph topology recorded as `dynamo.component.<name>.type` on the runtime Component. Roles never imply models |
+| `spec.components[i].name`, `spec.components[i].type` | `k8s-aibom:dynamo:component:name` / `k8s-aibom:dynamo:component:type` properties on every Component extracted from that graph component; graph topology recorded as `k8s-aibom:dynamo:component:<name>:type` on the runtime Component. Roles never imply models |
 | `spec.components[i].modelRef.{name,revision}` | ML-model Component, **declared**, attributed to its component (`k8s-aibom:model:revision` when set) |
 | `spec.components[i].podTemplate` | Full PodTemplateSpec through the shared inference extraction (images, env/arg allowlists, volume mounts, template annotations); locators rooted at `spec.components[i].podTemplate.spec` |
 | `spec.components[i].roles[j].{name,podTemplate}` | Same, rooted at `spec.components[i].roles[j].podTemplate.spec`, plus `k8s-aibom:dynamo:role:name` |
@@ -298,7 +298,7 @@ the dependency graph.
 |---|---|
 | the CR kind itself | Runtime application Component `nim`, **declared** (locator `kind`): the customer chose NIM serving |
 | `spec.image.repository`, `spec.image.tag` | Container Component (`k8s-aibom:image:reference` = `repository:tag`). Digest, and therefore container confidence, only when the repository is digest-pinned — container confidence means digest provenance everywhere in this codebase, so a tag-only reference is `unresolved` exactly as on a Deployment whose pods are not listed |
-| `spec.env[]`, `spec.args[]` | ML-model Components through the existing env-name / arg-flag allowlists (`NIM_MODEL_NAME`, `NIM_SERVED_MODEL_NAME`, `--model`, …); locators `spec.env[i](NAME)`, `spec.args[i](--flag)`; no `container.name` property (there is no container at that path) |
+| `spec.env[]`, `spec.args[]` | ML-model Components through the existing env-name / arg-flag allowlists (`NIM_MODEL_NAME`, `NIM_SERVED_MODEL_NAME`, `--model`, …); locators `spec.env[i](NAME)`, `spec.args[i](--flag)`; no `k8s-aibom:container:name` property (there is no container at that path) |
 | `nvcr.io/nim/<org>/<name>` image path | ML-model Component `<org>/<name>`, **inferred**, **only when nothing is declared** via env, args or annotations. Valid solely because NIM publishes one model per image (Design 003 open question 3, resolved on AICR review). Exact, case-sensitive prefix; exactly two path segments |
 | `spec.storage.{nimCache{name,profile}, pvc.name, hostPath, emptyDir}` | `k8s-aibom:nim:storage:*` properties on the runtime Component and on every model Component; `k8s-aibom:nim:storage:kind` lists the shapes present, sorted. The NIMCache's contents are never resolved (non-goal 3) |
 | `spec.multiNode.{backendType, parallelism.tensor, parallelism.pipeline}`, `spec.inferencePlatform` | `k8s-aibom:nim:multiNode*` / `k8s-aibom:nim:inferencePlatform` properties on the runtime Component |
@@ -335,7 +335,7 @@ into types already in the dependency graph.
 
 | Path | Used as |
 |---|---|
-| `spec.leaderWorkerTemplate.leaderTemplate` (optional) | Full PodTemplateSpec through the shared inference extraction; locators rooted at `spec.leaderWorkerTemplate.leaderTemplate.spec`; every resulting Component carries `lws.role: leader` |
+| `spec.leaderWorkerTemplate.leaderTemplate` (optional) | Full PodTemplateSpec through the shared inference extraction; locators rooted at `spec.leaderWorkerTemplate.leaderTemplate.spec`; every resulting Component carries `k8s-aibom:lws:role` = `leader` |
 | `spec.leaderWorkerTemplate.workerTemplate` (required upstream) | Same, rooted at `…workerTemplate.spec`, `k8s-aibom:lws:role: worker` |
 | `spec.leaderWorkerTemplate.size`, `spec.replicas` | `k8s-aibom:lws:size` / `k8s-aibom:lws:replicas` properties on container Components (omitted when unset) |
 | `metadata.annotations` (`model.k8saibom.dev/*`) | Additional ML-model Components; signature claims (Design 002), with each template's annotations as fallback |
@@ -380,7 +380,7 @@ lws v0.11.1 types, its CRD and llm-d's wide-EP manifest).
 | Path | Used as |
 |---|---|
 | `spec.roles[i].name` | `k8s-aibom:disaggregatedset:role` property on every Component the role produces (index when missing, recorded as an error) |
-| `spec.roles[i].spec.leaderWorkerTemplate.leaderTemplate` (optional) | Full PodTemplateSpec through the shared LWS extraction; locators rooted at `spec.roles[i].spec.leaderWorkerTemplate.leaderTemplate.spec`; `lws.role: leader` |
+| `spec.roles[i].spec.leaderWorkerTemplate.leaderTemplate` (optional) | Full PodTemplateSpec through the shared LWS extraction; locators rooted at `spec.roles[i].spec.leaderWorkerTemplate.leaderTemplate.spec`; `k8s-aibom:lws:role` = `leader` |
 | `spec.roles[i].spec.leaderWorkerTemplate.workerTemplate` | Same, rooted at `…workerTemplate.spec`, `k8s-aibom:lws:role: worker` |
 | `spec.roles[i].spec.leaderWorkerTemplate.size`, `spec.roles[i].spec.replicas`, `spec.slices` | `k8s-aibom:lws:size` / `k8s-aibom:lws:replicas` / `k8s-aibom:disaggregatedset:slices` on container Components (omitted when unset) |
 | `metadata.annotations` (`model.k8saibom.dev/*`) | Additional ML-model Components; signature claims (Design 002), then each role's `metadata.annotations`, then each template's |
@@ -409,6 +409,75 @@ locator roots must move with it.
 **Why no lws Go module dependency.** Same as LeaderWorkerSet: pod
 templates and integers, decoded into `corev1` types already in the
 dependency graph.
+
+### Gateway API Inference Extension `inference.networking.k8s.io/v1.InferencePool`
+
+**Not a reported kind.** Design 007 §2 (Part 2a). An InferencePool has
+no AIBOM of its own, never enters `TrackedKinds` or
+`spec.discovery.workloadKinds`, and takes no part in ownership roll-up.
+
+**View:** `internal/controller/inferencepool.go` (`InferencePoolView`).
+A read-only list/watch started and stopped by the WatchSupervisor's CRD
+discovery (#226) as an auxiliary candidate: CRD absent at startup,
+installed later, Unservable, removed and re-created are decided exactly
+as for a workload kind. It gets no `aibom_watch_healthy` series and no
+watch events; its CRD reads count toward the `CRDDiscovery` aggregate.
+
+**Field paths read:**
+
+| Path | Used as |
+|---|---|
+| `metadata.namespace`, `metadata.name` | `k8s-aibom:routing:inferencePool:<i>` = `<namespace>/<name>` on the root `metadata.component` of each same-namespace inference workload a pool matches |
+| `spec.selector.matchLabels` | Matched against each Pod template the workload's scraper reads (AND within the selector, OR across templates, never combining templates); an empty or malformed selector matches nothing |
+| `spec.endpointPickerRef.name` (optional) | `k8s-aibom:routing:inferencePool:<i>:endpointPicker`; never fetched or validated |
+
+Only the Pod templates already read by the scrapers count: the apps/v1
+and batch templates, LeaderWorkerSet leader/worker templates, each
+DisaggregatedSet role's templates and each Dynamo component's (and
+component role's) `podTemplate`. Live Pods, labels a webhook adds to
+Pods, and the workload's own `metadata.labels` never count. KServe
+InferenceService and NIMService declare no Pod template the scraper
+reads and so never match. A match records the pool's configured
+selector only: no pod ownership, model identity, digest, Gateway route,
+Endpoint Picker health or traffic is inferred.
+
+**Unavailable view.** When the CRD was absent at startup, is not Ready,
+or the list/watch has not synced or is failing (including a persistent
+403), no new pool facts are created and published ones are preserved.
+Once a list succeeds, membership is recomputed and stale facts are
+removed. A *confirmed removal* of a previously observed CRD generation
+is different: its pools are known to be gone, so published routing
+facts are cleared and affected documents reconciled, even when the
+previous document is external or truncated. Published facts during
+temporary unavailability are read back from the inline document; for an
+external or truncated document, from the controller's in-memory record
+of the document it last wrote or confirmed (matched by the document's
+SHA-256); or they are known to be none when the stored input hash
+equals the hash without pool facts. Membership facts, never the view's
+availability, enter the input hash, so temporary availability changes
+alone re-emit nothing; confirmed removal changes the membership facts.
+
+**Known limitation.** The in-memory record does not survive a
+controller restart, and sinks are write-only. So after a restart, for an
+AIBOM whose document is external or truncated and whose stored input
+hash does not prove it had no pool facts, published membership cannot
+be determined while the view is unavailable. The controller then leaves
+that document unchanged and retries (logged at V(1)) rather than risk
+removing facts; it is updated as soon as the view is readable. If the
+CRD has been absent since startup, such a document waits until the CRD
+is installed. A subsequently confirmed removal instead clears the
+previous membership without deferring. Inline documents (the default
+up to 256 KiB) are not affected by the restart limitation.
+
+**Not read:** `spec.targetPorts`, the rest of `spec.endpointPickerRef`,
+`status.*`; the older `inference.networking.x-k8s.io` group (any
+version).
+
+**Test-only minimal CRD:** [`config/crd/external/inference.networking.k8s.io_inferencepools.yaml`](../config/crd/external/inference.networking.k8s.io_inferencepools.yaml)
+
+**Upgrade obligations.** `v1` (Gateway API Inference Extension v1.6.2)
+is the only version read. A new served version or group is a design
+change, not a silent addition.
 
 ## Process for adding a new external CRD
 

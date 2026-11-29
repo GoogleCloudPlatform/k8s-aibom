@@ -52,6 +52,7 @@ fact so an auditor can trace it back without cluster access.
 | `k8s-aibom:dependency` | A remote model API the workload calls | `machine-learning-model` components |
 | `k8s-aibom:security:signing` | Model signature claim and verification outcome, relative to the project's published verification process | `machine-learning-model` components |
 | `k8s-aibom:rollup` | Workloads absorbed into this document under the ownership roll-up | `metadata.properties` |
+| `k8s-aibom:routing` | Configured routing objects whose selector matches the workload's Pod templates | `metadata.component` |
 | `k8s-aibom:kserve`, `k8s-aibom:dynamo`, `k8s-aibom:nim`, `k8s-aibom:lws`, `k8s-aibom:disaggregatedset` | Facts specific to a watched third-party kind | components |
 
 ## `k8s-aibom:workload`
@@ -96,7 +97,7 @@ fact so an auditor can trace it back without cluster access.
 | `k8s-aibom:runtime:pattern` | The image pattern that matched, when inferred. |
 | `k8s-aibom:identity:confidence` | Always `claimed` for a model identity read from the workload; verification is expressed under `security:signing`. |
 | `k8s-aibom:identity:source` | Where the identity came from when not a container field (`kserve.storageUri`, `dynamo.modelRef`, `nim.imagePath`). |
-| `k8s-aibom:identity:envVarName` / `k8s-aibom:identity:argFlag` / `k8s-aibom:identity:annotation` | The env var, arg flag or annotation key that carried the identity. |
+| `k8s-aibom:identity:envVarName` / `k8s-aibom:identity:argFlag` / `k8s-aibom:identity:annotation` | The env var, arg flag or annotation key that carried the identity. For a model arg expanded from `$(VAR_NAME)`, `envVarName` names the referenced variable (several comma-separated, in order of first appearance); for a model env var expanded the same way, they follow the variable's own name. |
 | `k8s-aibom:image:reference` | Image reference as written in the workload. |
 | `k8s-aibom:image:repository` / `k8s-aibom:image:tag` | Repository and tag when the source API splits them (NIMService). |
 | `k8s-aibom:container:name` | Container name within the pod template. |
@@ -128,6 +129,20 @@ of a model in isolation.
 | Property | Description |
 |----------|-------------|
 | `k8s-aibom:rollup:owned:<i>` | `Kind/name` of a tracked workload absorbed into this document because the subject owns it (Design 005). Sorted; MAY occur once per absorbed workload. |
+
+## `k8s-aibom:routing`
+
+| Property | Description |
+|----------|-------------|
+| `k8s-aibom:routing:inferencePool:<i>` | `<namespace>/<name>` of a Gateway API Inference Extension `InferencePool` (`inference.networking.k8s.io/v1`) in the workload's namespace whose `spec.selector.matchLabels` all match the labels of one Pod template the workload declares (Design 007 §2). Sorted by namespace and name, deduplicated, numbered from zero; MAY occur once per matching pool. |
+| `k8s-aibom:routing:inferencePool:<i>:endpointPicker` | The pool's `spec.endpointPickerRef.name`. Present only when the pool declares one. |
+
+A routing property records the pool's own configured selector match and
+nothing else: it does not attribute pods, models, digests or identity
+to the workload, and does not assert that a Gateway routes to the pool,
+that the Endpoint Picker is healthy, or that traffic flows. Live Pods
+and the workload's own `metadata.labels` are never matched. These
+properties are new in v1.7 and have no pre-v1.7 dotted name.
 
 ## Kind-specific sub-namespaces
 

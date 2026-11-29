@@ -26,6 +26,7 @@ import (
 	"time"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
+	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/k8s-aibom/internal/scraper"
 )
@@ -48,6 +49,12 @@ type BuildOptions struct {
 	// Emitted as k8s-aibom:rollup:owned:<i> metadata properties; empty
 	// for documents that absorb nothing.
 	OwnedWorkloads []string
+	// InferencePools lists the InferencePools whose selector matches one
+	// of the workload's Pod templates (Design 007 §2, Part 2a), already
+	// sorted and deduplicated. Emitted on metadata.component as
+	// k8s-aibom:routing:inferencePool:<i> (and :endpointPicker); empty
+	// for workloads no pool matches (byte-identical to before).
+	InferencePools []scraper.InferencePoolMembership
 }
 
 // Builder converts a *scraper.BOMInputs (plus per-workload metadata) into
@@ -90,9 +97,10 @@ func (b *Builder) Build(inputs *scraper.BOMInputs, opts BuildOptions) (*Document
 	ts := b.now().UTC().Format(time.RFC3339)
 	root := buildRootComponent(opts)
 	bom := &cdx.BOM{
-		BOMFormat:   "CycloneDX",
-		SpecVersion: cdx.SpecVersion1_6,
-		Version:     1,
+		BOMFormat:    "CycloneDX",
+		SpecVersion:  cdx.SpecVersion1_6,
+		SerialNumber: serialNumber(opts.WorkloadUID),
+		Version:      1,
 		Metadata: &cdx.Metadata{
 			Timestamp: ts,
 			// Every document is an as-deployed inventory observed from
@@ -120,6 +128,7 @@ func (b *Builder) Build(inputs *scraper.BOMInputs, opts BuildOptions) (*Document
 	if len(comps) > 0 {
 		bom.Components = &comps
 	}
+	bom.Dependencies = buildDependencies(root.BOMRef, comps)
 	if svcs := buildServices(inputs.Services); len(svcs) > 0 {
 		bom.Services = &svcs
 	}
@@ -146,6 +155,26 @@ func (b *Builder) Build(inputs *scraper.BOMInputs, opts BuildOptions) (*Document
 	}, nil
 }
 
+// serialNamespace is the UUID namespace of document serial numbers: the
+// UUID v5 of "https://github.com/GoogleCloudPlatform/k8s-aibom" in the
+// RFC 4122 URL namespace, so a peer project can derive it, and any
+// workload's serial, without the cluster (docs/schema-divergences.md).
+var serialNamespace = uuid.MustParse("c8b031ec-958e-5f54-93dd-f9b3da80bfd0")
+
+// serialNumber returns the document's CycloneDX serialNumber: a UUID v5 of
+// the workload's UID in serialNamespace, as a urn:uuid. The serial is a
+// pure function of the UID, so the same workload keeps it across
+// reconciles and controller restarts and another document can BOM-Link to
+// ours (urn:cdx:<serial>/<version>#<bom-ref>). With no UID it is empty and
+// the field is omitted, rather than one serial shared by every such
+// document.
+func serialNumber(workloadUID string) string {
+	if workloadUID == "" {
+		return ""
+	}
+	return uuid.NewSHA1(serialNamespace, []byte(workloadUID)).URN()
+}
+
 // buildRootComponent constructs the metadata.component entry that
 // identifies the workload itself — the "subject" the BOM is describing.
 func buildRootComponent(opts BuildOptions) *cdx.Component {
@@ -158,6 +187,7 @@ func buildRootComponent(opts BuildOptions) *cdx.Component {
 		prop("aibom.workload.uid", opts.WorkloadUID),
 		prop("aibom.workload.category", opts.WorkloadCategory),
 	}
+	props = append(props, routingProperties(opts.InferencePools)...)
 	c := &cdx.Component{
 		BOMRef:     workloadBOMRef(opts),
 		Type:       cdx.ComponentTypeApplication,
@@ -166,6 +196,29 @@ func buildRootComponent(opts BuildOptions) *cdx.Component {
 		Properties: filterProps(props),
 	}
 	return c
+}
+
+// Routing property names (Design 007 §2, Part 2a; the accepted
+// k8s-aibom:routing sub-namespace of docs/cyclonedx-property-taxonomy.md).
+const (
+	RoutingInferencePoolPrefix  = "k8s-aibom:routing:inferencePool:"
+	routingEndpointPickerSuffix = ":endpointPicker"
+)
+
+// routingProperties renders InferencePool membership as indexed root
+// properties: k8s-aibom:routing:inferencePool:<i> = <namespace>/<name>,
+// and :endpointPicker when the pool names one. The input is already
+// sorted, so the numbering is deterministic.
+func routingProperties(pools []scraper.InferencePoolMembership) []cdx.Property {
+	var out []cdx.Property
+	for i, p := range pools {
+		name := fmt.Sprintf("%s%d", RoutingInferencePoolPrefix, i)
+		out = append(out, cdx.Property{Name: name, Value: p.Pool})
+		if p.EndpointPicker != "" {
+			out = append(out, cdx.Property{Name: name + routingEndpointPickerSuffix, Value: p.EndpointPicker})
+		}
+	}
+	return out
 }
 
 // buildMetadataProperties packs scrape-time provenance and the aggregate
@@ -274,6 +327,26 @@ func toCDXComponent(c scraper.Component, opts BuildOptions, idx int, parentRef s
 		out.Components = &children
 	}
 	return out, nil
+}
+
+// buildDependencies emits the document's dependency graph: one entry
+// for the workload (metadata.component) depending on every top-level
+// component, in document order. Nested components and edges between
+// components are not emitted, because nothing the scrapers observe says
+// that one component depends on another (a model is not shown to be a
+// dependency of the runtime that serves it). The workload entry is
+// present even with no components, so consumers that look for the
+// subject in the graph (Dependency-Track) always find it.
+func buildDependencies(workloadRef string, comps []cdx.Component) *[]cdx.Dependency {
+	dep := cdx.Dependency{Ref: workloadRef}
+	if len(comps) > 0 {
+		refs := make([]string, 0, len(comps))
+		for _, c := range comps {
+			refs = append(refs, c.BOMRef)
+		}
+		dep.Dependencies = &refs
+	}
+	return &[]cdx.Dependency{dep}
 }
 
 // buildServices maps internal Services. v1 scrapers do not currently

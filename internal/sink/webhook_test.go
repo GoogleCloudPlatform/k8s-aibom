@@ -84,6 +84,39 @@ func TestWebhookSinkConfig_Validate(t *testing.T) {
 	}
 }
 
+// TestWebhookSinkConfig_Validate_RejectsLocalEndpoints covers the
+// config-load half of the SSRF guard, which TestMain turns off for the
+// rest of this file. url.URL.Hostname drops the brackets around an
+// IPv6 literal, so the IPv6 forms must be matched by address, not as
+// "[::1]".
+func TestWebhookSinkConfig_Validate_RejectsLocalEndpoints(t *testing.T) {
+	t.Setenv("AIBOM_DISABLE_SSRF_CHECKS", "")
+	cases := []struct {
+		endpoint string
+		wantErr  bool
+	}{
+		{"https://localhost/sink", true},
+		{"https://127.0.0.1:8443/sink", true},
+		{"https://0.0.0.0/sink", true},
+		{"https://169.254.169.254/sink", true},
+		{"https://[::1]:8443/sink", true},
+		{"https://[::]/sink", true},
+		{"https://[fe80::1]/sink", true},
+		{"https://[::ffff:127.0.0.1]/sink", true},
+		{"https://example.com/sink", false},
+		{"https://[2001:db8::1]/sink", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			cfg := WebhookSinkConfig{Endpoint: tc.endpoint}
+			err := cfg.Validate()
+			if (err != nil) != tc.wantErr {
+				t.Errorf("Validate() err=%v, wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestWebhookSink_HappyPath_SetsAllProtocolHeaders(t *testing.T) {
 	// Captures the request the sink makes and asserts every documented
 	// header is present with the expected value.
@@ -115,15 +148,19 @@ func TestWebhookSink_HappyPath_SetsAllProtocolHeaders(t *testing.T) {
 
 	// Headers — these are the customer-facing protocol; if any of these
 	// assertions need updating, the corresponding entry in
-	// docs/webhook-sink-protocol.md also needs updating.
+	// docs/webhook-sink-protocol.md also needs updating. Names and the
+	// Content-Type value are the literals from that document, not the
+	// constants: comparing a constant with itself passes for any value,
+	// which is how the document came to give a Content-Type the sink
+	// never sent.
 	cases := map[string]string{
-		"Content-Type":             WebhookContentType,
-		WebhookHeaderDocumentHash:  "sha256:" + doc.SHA256,
-		WebhookHeaderWorkloadKind:  meta.WorkloadKind,
-		WebhookHeaderWorkloadNS:    meta.WorkloadNamespace,
-		WebhookHeaderWorkloadName:  meta.WorkloadName,
-		WebhookHeaderCategory:      meta.WorkloadCategory,
-		WebhookHeaderControllerVer: "0.1.0-test",
+		"Content-Type":               "application/json",
+		"X-Aibom-Document-Hash":      "sha256:" + doc.SHA256,
+		"X-Aibom-Workload-Kind":      meta.WorkloadKind,
+		"X-Aibom-Workload-Namespace": meta.WorkloadNamespace,
+		"X-Aibom-Workload-Name":      meta.WorkloadName,
+		"X-Aibom-Workload-Category":  meta.WorkloadCategory,
+		"X-Aibom-Controller-Version": "0.1.0-test",
 	}
 	for h, want := range cases {
 		if got := receivedReq.Header.Get(h); got != want {

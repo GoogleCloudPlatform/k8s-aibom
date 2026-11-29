@@ -130,6 +130,9 @@ spec:
                       the InferenceSpecScraper uses to detect runtime frameworks
                       from container image references. If absent or empty, the
                       compiled-in v1 defaults apply (see internal/scraper/v1-runtime-patterns.yaml).
+                      Setting any pattern replaces that whole list rather than adding
+                      to it; status.effectiveInferenceRuntimeImagePatterns shows the
+                      list in force.
 
                       Conservative-detection rule: prefer anchored patterns. See
                       docs/scraper-heuristics.md "Known false negatives" for context.
@@ -160,8 +163,9 @@ spec:
                       NamespaceSelector selects which namespaces the controller
                       scrapes. The controller checks this selector on each reconcile
                       against the workload's Namespace; non-matching namespaces are
-                      silently skipped. If absent or empty, defaults to matching the
-                      label `aibom.k8saibom.dev/enabled=true`.
+                      silently skipped. If absent, defaults to matching the label
+                      `aibom.k8saibom.dev/enabled=true`. An explicit empty selector
+                      (`{}`) is honoured as written and matches every namespace.
                     properties:
                       matchExpressions:
                         description: matchExpressions is a list of label selector
@@ -344,6 +348,28 @@ spec:
                                 BearerToken uses an "Authorization: Bearer <token>" header.
                                 The token is read from the referenced Secret.
                               properties:
+                                caSecretRef:
+                                  description: |-
+                                    CASecretRef optionally holds a custom CA bundle for verifying
+                                    the server's certificate. If unset, system roots are used.
+                                  properties:
+                                    key:
+                                      description: |-
+                                        Key is the data key within the Secret whose value holds the
+                                        credential. Forcing the customer to be explicit about which
+                                        key matches the cert-manager / external-secrets convention.
+                                      maxLength: 253
+                                      minLength: 1
+                                      type: string
+                                    name:
+                                      description: Name is the Secret's metadata.name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      type: string
+                                  required:
+                                  - key
+                                  - name
+                                  type: object
                                 secretRef:
                                   description: SecretRef points at the K8s Secret
                                     containing the token.
@@ -777,6 +803,9 @@ spec:
                       the InferenceSpecScraper uses to detect runtime frameworks
                       from container image references. If absent or empty, the
                       compiled-in v1 defaults apply (see internal/scraper/v1-runtime-patterns.yaml).
+                      Setting any pattern replaces that whole list rather than adding
+                      to it; status.effectiveInferenceRuntimeImagePatterns shows the
+                      list in force.
 
                       Conservative-detection rule: prefer anchored patterns. See
                       docs/scraper-heuristics.md "Known false negatives" for context.
@@ -807,8 +836,9 @@ spec:
                       NamespaceSelector selects which namespaces the controller
                       scrapes. The controller checks this selector on each reconcile
                       against the workload's Namespace; non-matching namespaces are
-                      silently skipped. If absent or empty, defaults to matching the
-                      label `aibom.k8saibom.dev/enabled=true`.
+                      silently skipped. If absent, defaults to matching the label
+                      `aibom.k8saibom.dev/enabled=true`. An explicit empty selector
+                      (`{}`) is honoured as written and matches every namespace.
                     properties:
                       matchExpressions:
                         description: matchExpressions is a list of label selector
@@ -991,6 +1021,28 @@ spec:
                                 BearerToken uses an "Authorization: Bearer <token>" header.
                                 The token is read from the referenced Secret.
                               properties:
+                                caSecretRef:
+                                  description: |-
+                                    CASecretRef optionally holds a custom CA bundle for verifying
+                                    the server's certificate. If unset, system roots are used.
+                                  properties:
+                                    key:
+                                      description: |-
+                                        Key is the data key within the Secret whose value holds the
+                                        credential. Forcing the customer to be explicit about which
+                                        key matches the cert-manager / external-secrets convention.
+                                      maxLength: 253
+                                      minLength: 1
+                                      type: string
+                                    name:
+                                      description: Name is the Secret's metadata.name.
+                                      maxLength: 253
+                                      minLength: 1
+                                      type: string
+                                  required:
+                                  - key
+                                  - name
+                                  type: object
                                 secretRef:
                                   description: SecretRef points at the K8s Secret
                                     containing the token.

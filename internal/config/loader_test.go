@@ -435,6 +435,35 @@ func TestLoad_NilDiscovery_DefaultsApplied(t *testing.T) {
 	}
 }
 
+// An explicit empty selector ({}) is honoured as written: it matches
+// every namespace, unlike an absent selector, which falls back to the
+// opt-in label. The API doc comment states this; the test pins it.
+func TestLoad_EmptyNamespaceSelector_MatchesEverything(t *testing.T) {
+	cr := &aibomv1beta1.AIBOMControllerConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigName, Generation: 1},
+		Spec: aibomv1beta1.AIBOMControllerConfigSpec{
+			Discovery: aibomv1beta1.DiscoveryConfig{
+				NamespaceSelector: &metav1.LabelSelector{},
+			},
+		},
+	}
+	l := newLoader(t, nil, cr)
+	result, _ := l.Load(context.Background())
+	if result.HasErrors() {
+		t.Fatalf("unexpected errors: %s", result.AggregateMessage())
+	}
+	snap := result.Snapshot
+	if !snap.NamespaceSelector.Matches(labelSet("team=platform")) {
+		t.Errorf("explicit {} selector should match a namespace without the opt-in label")
+	}
+	if !snap.NamespaceSelector.Matches(labels.Set{}) {
+		t.Errorf("explicit {} selector should match a namespace with no labels at all")
+	}
+	if snap.NamespaceSelector.String() != labels.Everything().String() {
+		t.Errorf("explicit {} selector = %q, want labels.Everything()", snap.NamespaceSelector.String())
+	}
+}
+
 func TestLoad_BOMGeneration_InlineThresholdClamping(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -647,6 +676,18 @@ func TestLoad_InvalidCR_WebhookAuthOverCleartext(t *testing.T) {
 		if !strings.Contains(got.Message, sub) {
 			t.Errorf("Message missing %q.\nGot: %q", sub, got.Message)
 		}
+	}
+
+	// A custom CA does not make bearer credentials over http legal.
+	withCA := bearer.DeepCopy()
+	withCA.BearerToken.CASecretRef = &aibomv1beta1.SecretKeyRef{Name: "ca", Key: "ca.crt"}
+	l = newLoader(t, nil, mkCR("http://collector.internal/bom", withCA))
+	result, err = l.Load(context.Background())
+	if err != nil || len(result.Errors) != 1 || result.Snapshot.Source != SourceCompiledDefaults {
+		t.Fatalf("http with bearer CA must fall back: err=%v result=%+v", err, result)
+	}
+	if !strings.Contains(result.Errors[0].Message, "cleartext") {
+		t.Errorf("custom CA bypassed the cleartext rule: %+v", result.Errors)
 	}
 
 	// http WITHOUT auth: legal.

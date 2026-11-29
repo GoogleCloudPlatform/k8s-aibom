@@ -22,6 +22,8 @@ When more than one scraper reports a category, the workload takes the one with t
 
 The `inference.spec` scraper lists every container of an `apps/v1` workload, with its image reference and digest, even when it finds no runtime or model. When another scraper recognizes the workload (a Qdrant or Langflow Deployment, say), those container components are kept in its BOM, ahead of the other scrapers' components, and nothing else from the `inference.spec` result is. Containers alone never make a workload an AI workload: a Deployment no scraper recognizes still gets no AIBOM. `batch/v1` Jobs and CronJobs are not read by `inference.spec`, so training and evaluation BOMs do not list containers.
 
+The image patterns of `vectordb.spec`, `agent.spec`, `training.spec` and `eval.spec` treat a Docker Hub image written with its registry the way runtime detection does (see "Runtime detection and runtime version"): `docker.io/qdrant/qdrant:v1.12.0` and `index.docker.io/qdrant/qdrant:v1.12.0` match the pattern for `qdrant/qdrant:v1.12.0`, and `docker.io/library/<name>` matches as `<name>`. No other registry prefix is stripped, so `ghcr.io/qdrant/qdrant` and a mirror path such as `mirror.example.com/docker.io/qdrant/qdrant` still do not match a pattern anchored at the Docker Hub name.
+
 ## Vector Database Heuristics
 **Rule.** The `vector-database` category is for systems whose primary function is embedding storage and approximate nearest-neighbour search, so that the image alone is an AI signal. Milvus, Qdrant, Weaviate, Chroma and Vespa qualify on that reading, and so does a `pgvector` image, a PostgreSQL build made for vector search (a plain `postgres` image is not matched). Elasticsearch, OpenSearch and Redis do not qualify: vector search is one feature among many there, and the image usually means logs, search or caching.
 
@@ -29,7 +31,7 @@ Each pattern is anchored at the image name, so a project's build, development an
 
 ## Agent & Remote API Heuristics
 Agent workloads (unlike inference workloads) usually do not bundle local model weights; instead, they act as clients to remote Foundation Model APIs.
-**Rule.** The `AgentSpecScraper` actively looks for injected API keys in the environment block (e.g., `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`). If found, it creates a `machine-learning-model` component representing the external API dependency (e.g., `openai-api`). Its confidence is `inferred` when the variable has a literal value, and `unresolved` when it is set through `valueFrom` (a Secret or ConfigMap reference). Both forms carry the property `dependency.type: remote-api`. An `unresolved` dependency stays in the document but is not listed in `status.summary.models`, which never carries unresolved attributes. The actual value of the key is **never** extracted or logged.
+**Rule.** The `AgentSpecScraper` actively looks for injected API keys in the environment block (e.g., `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`). If found, it creates a `machine-learning-model` component representing the external API dependency (e.g., `openai-api`). Its confidence is `inferred` when the variable has a literal value, and `unresolved` when it is set through `valueFrom` (a Secret or ConfigMap reference). Both forms carry the property `k8s-aibom:dependency:type` = `remote-api`. An `unresolved` dependency stays in the document but is not listed in `status.summary.models`, which never carries unresolved attributes. The actual value of the key is **never** extracted or logged.
 
 An API key alone does not categorize a workload as `agent`: that takes a framework image (e.g., Langflow) or a framework environment signature (e.g., `LANGCHAIN_TRACING_V2`). A workload with only an API key keeps the category another scraper gives it, `inference` by default.
 
@@ -74,7 +76,10 @@ BOM):
 
 - **`inference.spec`** (Deployment / StatefulSet / DaemonSet).
   Runtime is **inferred** via image-pattern match against an
-  allowlist (vllm, tgi, triton, ollama, ray-serve, llm-d). The
+  allowlist (vllm, tgi, triton, sglang, nim and the rest of the
+  `runtimeImagePatterns` in
+  [`internal/scraper/v1-runtime-patterns.yaml`](https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml),
+  or the `AIBOMControllerConfig` list that replaces them). The
   customer wrote an image string; the controller guessed the runtime
   from it. Confidence: `inferred`.
 
@@ -136,11 +141,26 @@ unchanged and records the `signature-valid-unconstrained` outcome fact.
 image patterns produces an additional `application`-class Component
 naming the runtime (e.g., `vllm`, `tgi`, `triton`).
 
-The TGI, Triton, Ollama, SGLang, LMDeploy, TEI and LiteLLM patterns
-match at the image-name boundary: a tag, a digest or the end of the
-reference. Supported SGLang and LiteLLM image variants are enumerated
-in the allowlist; names such as `lmsysorg/sglang-router` and
+Most patterns match at the image-name boundary: a tag, a digest or the
+end of the reference. A few match a prefix instead, such as NIM's
+`nvcr.io/nim/` org and Dynamo's `*-runtime` images (which also cover
+their `-nightly` variants). The comments in
+[`internal/scraper/v1-runtime-patterns.yaml`](https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml)
+say what each pattern matches and which near-misses it leaves out.
+Supported SGLang and LiteLLM image variants are enumerated in the
+allowlist; names such as `lmsysorg/sglang-router` and
 `nvcr.io/nvidia/tritonserver-sidecar` do not receive runtime attribution.
+
+A Docker Hub image written with its registry matches the patterns for
+its short form: `docker.io/vllm/vllm-openai:v0.6.3` and
+`index.docker.io/vllm/vllm-openai:v0.6.3` attribute `vllm` through the
+same pattern as `vllm/vllm-openai:v0.6.3`, and
+`docker.io/library/<name>` matches as `<name>`. These are the names
+Docker itself resolves to the same image, and the same ones digest
+resolution treats as equal. No other registry prefix is stripped, and a
+registry host written after `docker.io/` is not either: a pattern
+anchored at Docker Hub still does not match `ghcr.io/vllm/vllm-openai`
+or a mirror path. The Component keeps the image reference as written.
 
 - **Confidence: `inferred`.** The runtime identity is inferred from a
   pattern match against the image string, not declared by the workload
@@ -182,7 +202,10 @@ The three model allowlists used below (`modelEnvVarNames`,
 controller from
 [`internal/scraper/v1-runtime-patterns.yaml`](https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml).
 The `AIBOMControllerConfig` CR does not expose them: it overrides only
-the runtime image patterns (`spec.discovery.inferenceRuntimeImagePatterns`).
+the runtime image patterns (`spec.discovery.inferenceRuntimeImagePatterns`),
+and setting that field replaces the compiled-in list rather than
+extending it; `status.effectiveInferenceRuntimeImagePatterns` shows the
+list in force.
 Extending an allowlist is a PR to that file; see
 [contributing a pattern](contributing-a-pattern.md).
 
@@ -194,6 +217,13 @@ is recorded in the locator.
 - Empty values are not emitted (an empty env var is not a model identity).
 - Match is case-sensitive (`HF_MODEL_ID` is in the allowlist;
   `hf_model_id` is not).
+- `$(VAR_NAME)` references in the value are expanded from the entries
+  before it in the same `env`, the way the kubelet expands them, so
+  `HF_MODEL_ID: $(MODEL_ID)` after `MODEL_ID: google/gemma-2-2b` records
+  `google/gemma-2-2b`. A reference whose value the spec does not state
+  emits nothing, as for container args below. When a reference was
+  expanded, `identity.envVarName` lists the referenced names after the
+  variable's own name, comma-separated.
 - Confidence: `inferred`. The env var convention is a community pattern,
   not a Kubernetes-native declaration.
 
@@ -210,6 +240,17 @@ matches the configured `modelArgFlags` allowlist contribute
 
 A flag with no following value, or a value that itself starts with `--`,
 is treated as "no value present" and emits nothing.
+
+`$(VAR_NAME)` references in args are expanded from the container's `env`
+the way the kubelet expands them, so `--model=$(MODEL_ID)` with
+`MODEL_ID: google/gemma-2-2b` in `env` records `google/gemma-2-2b`. A
+reference whose value the spec does not state (a `valueFrom` variable,
+one only `envFrom` or a Service link could define, or an undefined one)
+emits nothing, rather than the reference text as a model. When a
+reference was expanded, the component also carries
+`identity.envVarName` with the referenced name (several names
+comma-separated, in order of first appearance), so the evidence leads
+from the arg locator to the variable.
 
 Confidence: `declared`. The workload owner explicitly invoked the runtime
 with this model identity.
@@ -266,7 +307,7 @@ auditor-facing output makes speculative pattern broadening dangerous.
 | ~~**TGI in GHCR registry form.**~~ | **RESOLVED in v1.4.0** — real deployment signal arrived and `^ghcr\.io/huggingface/text-generation-inference.*` shipped (the publisher's own namespace, not a mirror pattern). Kept here as the worked example of the fix process below. | — |
 | ~~**TGI / TEI registry asymmetry.**~~ | **RESOLVED in v1.4.0** by the row above — both now cover the publisher's GHCR namespace. | — |
 | **Image mirrors with embedded vendor names.** `<some-private-mirror>/<some-namespace>/vllm-toolkit:tag` or similar | No match (the vLLM pattern requires the image to START with `vllm/vllm-`) | Anchored matching deliberately rejects mirrored / repackaged images. Broadening risks false positives (e.g., `customer-mirror/not-vllm/vllm-toolkit:tag` contains "vllm" but isn't vLLM). Deferred pending mirroring-pattern survey. |
-| **TensorRT-LLM standalone images.** | Production-shipping form `nvcr.io/nvidia/tritonserver:*-trtllm-*` is covered by the Triton pattern. A separate TensorRT-LLM pattern is NOT added. | Adding TensorRT-LLM separately would double-count the same workload. If a future shipping form is genuinely distinct, add it then. |
+| ~~**TensorRT-LLM standalone images.**~~ | **RESOLVED** — the standalone shipping forms turned out to be distinct images: Dynamo's `nvcr.io/nvidia/ai-dynamo/tensorrtllm-runtime` (v1.4.0) and NGC's `nvcr.io/nvidia/tensorrt-llm/release` (v1.6.0, #176) both attribute as runtime `tensorrt-llm`. Triton's TensorRT-LLM backend images (`nvcr.io/nvidia/tritonserver:*-trtllm-*`) still attribute as `triton`. The repositories differ, so no image matches both and nothing is double-counted; the `tensorrt-llm/devel` build image stays unmatched. | — |
 
 **Fix process when a deferred case has real customer signal:**
 

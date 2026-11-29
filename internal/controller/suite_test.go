@@ -32,10 +32,8 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlcfg "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
@@ -72,6 +70,8 @@ type envTestEnv struct {
 	// recorder receives the supervisor's controller-Pod events when
 	// envTestOptions.events is set; nil otherwise.
 	recorder *record.FakeRecorder
+	// pools is the InferencePool view wired into every reconciler.
+	pools *InferencePoolView
 }
 
 // envTestOptions varies startEnvTestWith for the late-CRD-discovery
@@ -89,6 +89,8 @@ type envTestOptions struct {
 	// installed and before the manager (and so the supervisor) starts,
 	// to set up cluster state the supervisor must find at startup.
 	beforeManager func(t *testing.T, c client.Client)
+	// pools adjusts the InferencePool view before the manager starts.
+	pools func(*InferencePoolView)
 }
 
 // startEnvTest starts an envtest API server, registers schemes, applies
@@ -189,9 +191,7 @@ func startEnvTestWith(t *testing.T, opts envTestOptions) *envTestEnv {
 		// names globally in metrics, so the second registration would
 		// fail without SkipNameValidation. In production there's only
 		// one manager per process, so this is test-only safety.
-		Controller: ctrlcfg.Controller{
-			SkipNameValidation: ptr.To(true),
-		},
+		Controller: testControllerOptions(),
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -209,6 +209,13 @@ func startEnvTestWith(t *testing.T, opts envTestOptions) *envTestEnv {
 	tracked.Follow(configStore)
 	fanout := &AllowlistFanout{Reader: mgr.GetAPIReader()}
 	fanout.Bind(configStore)
+	pools := NewInferencePoolView(mgr.GetConfig(), fanout, configStore)
+	if opts.pools != nil {
+		opts.pools(pools)
+	}
+	if err := mgr.Add(pools); err != nil {
+		t.Fatalf("add InferencePool view: %v", err)
+	}
 	observer := newNamespaceObserver(mgr.GetEventRecorderFor("k8s-aibom"), testNamespaceObservationSettle, 5*testNamespaceObservationSettle) //nolint:staticcheck
 	inferenceBase := WorkloadReconciler{
 		Client:            mgr.GetClient(),
@@ -222,6 +229,7 @@ func startEnvTestWith(t *testing.T, opts envTestOptions) *envTestEnv {
 		Tracked:           tracked,
 		Fanout:            fanout,
 		Observer:          observer,
+		Pools:             pools,
 	}
 	// KServe needs its own scraper; everything else shared.
 	kserveBase := inferenceBase
@@ -250,6 +258,9 @@ func startEnvTestWith(t *testing.T, opts envTestOptions) *envTestEnv {
 	if err := (&CronJobReconciler{WorkloadReconciler: inferenceBase}).SetupWithManager(mgr); err != nil {
 		t.Fatalf("SetupWithManager CronJobReconciler: %v", err)
 	}
+	if err := (&AIBOMInfoGCReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		t.Fatalf("SetupWithManager AIBOMInfoGCReconciler: %v", err)
+	}
 	// Third-party kinds through the supervisor, exactly as cmd/manager
 	// wires them (Design 004), with test-speed knobs.
 	watchHealth := NewWatchHealth()
@@ -276,6 +287,7 @@ func startEnvTestWith(t *testing.T, opts envTestOptions) *envTestEnv {
 		(&NIMServiceReconciler{WorkloadReconciler: nimBase}).Watch(),
 		(&LeaderWorkerSetReconciler{WorkloadReconciler: lwsBase}).Watch(),
 		(&DisaggregatedSetReconciler{WorkloadReconciler: dsetBase}).Watch(),
+		pools.Watch(),
 	}, tune); err != nil {
 		t.Fatalf("RegisterThirdPartyWatches: %v", err)
 	}
@@ -314,6 +326,7 @@ func startEnvTestWith(t *testing.T, opts envTestOptions) *envTestEnv {
 		observer:    observer,
 		tracked:     tracked,
 		recorder:    fakeRecorder,
+		pools:       pools,
 	}
 }
 

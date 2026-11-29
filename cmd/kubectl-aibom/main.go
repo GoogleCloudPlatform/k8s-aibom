@@ -32,6 +32,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"iter"
 	"os"
 	"strings"
 
@@ -47,6 +48,13 @@ var aibomGVR = schema.GroupVersionResource{
 	Version:  "v1beta1",
 	Resource: "aiboms",
 }
+
+var namespaceGVR = schema.GroupVersionResource{
+	Version:  "v1",
+	Resource: "namespaces",
+}
+
+var version = "dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -79,6 +87,7 @@ func run(args []string) error {
   kubectl aibom find [--runtime R] [--model M] [--image I] [--digest D] [--signed S] [-n namespace | -A]
   kubectl aibom view <aibom-name> [-n namespace] [--raw]
   kubectl aibom verify <aibom-name> [-n namespace]
+  kubectl aibom --version
 
 find answers "where is this running?" — filters AND together; zero
 matches prints "0 matches" and exits 0. Zero matches is not proof of
@@ -101,6 +110,12 @@ Flags:
 	case "help", "-h", "--help":
 		fs.Usage()
 		return nil
+	case "--version":
+		if len(args) != 1 {
+			return fmt.Errorf("--version does not take arguments")
+		}
+		fmt.Fprintln(os.Stdout, version)
+		return nil
 	case "summary", "find", "view", "verify":
 	default:
 		fs.Usage()
@@ -114,6 +129,14 @@ Flags:
 	var flagArgs []string
 	for i := 1; i < len(args); i++ {
 		a := args[i]
+		// "--" ends the flags, as it does for the flag package and
+		// kubectl: every token after it is positional. It used to be
+		// read as a flag taking a value, so `view -- NAME` swallowed
+		// NAME and reported that a name is required.
+		if a == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
 		if !strings.HasPrefix(a, "-") {
 			positional = append(positional, a)
 			continue
@@ -173,6 +196,22 @@ Flags:
 			one = "NAMESPACE"
 		}
 		return fmt.Errorf("-n and -A cannot be used together (-n %s for one namespace, -A for all)", one)
+	}
+	// A namespace, context or kubeconfig given an empty value (`-n
+	// "$NS"` with the variable unset) would fall back to the
+	// kubeconfig's, so the command would read another namespace or
+	// cluster than the one asked for.
+	var emptyScope []string
+	fs.Visit(func(fl *flag.Flag) {
+		switch fl.Name {
+		case "n", "namespace", "context", "kubeconfig":
+			if fl.Value.String() == "" {
+				emptyScope = append(emptyScope, flagName(fl.Name))
+			}
+		}
+	})
+	if len(emptyScope) > 0 {
+		return fmt.Errorf("%s needs a value; leave the flag out to use the kubeconfig default", strings.Join(emptyScope, ", "))
 	}
 	if (sub == "summary" || sub == "find") && len(positional) > 0 {
 		hint := fmt.Sprintf("for a namespace, use -n %s", positional[0])
@@ -238,36 +277,21 @@ Flags:
 	ctx := context.Background()
 
 	switch sub {
-	case "summary":
-		if *allNS {
-			l, err := dyn.Resource(aibomGVR).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return err
-			}
-			return runSummary(l.Items, os.Stdout, os.Stderr)
+	case "summary", "find":
+		items := listAIBOMs(ctx, dyn.Resource(aibomGVR).Namespace(ns))
+		if sub == "find" {
+			return runFind(items, f, os.Stdout, os.Stderr)
 		}
-		l, err := dyn.Resource(aibomGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return err
-		}
-		return runSummary(l.Items, os.Stdout, os.Stderr)
-
-	case "find":
-		var items []unstructured.Unstructured
-		if *allNS {
-			l, err := dyn.Resource(aibomGVR).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return err
+		var emptyNamespace func() *unstructured.Unstructured
+		if !*allNS {
+			emptyNamespace = func() *unstructured.Unstructured {
+				// Some inventory readers cannot read cluster-scoped namespaces.
+				// A failed lookup falls back to a generic hint.
+				namespace, _ := dyn.Resource(namespaceGVR).Get(ctx, ns, metav1.GetOptions{})
+				return namespace
 			}
-			items = l.Items
-		} else {
-			l, err := dyn.Resource(aibomGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return err
-			}
-			items = l.Items
 		}
-		return runFind(items, f, os.Stdout, os.Stderr)
+		return runSummary(items, emptyNamespace, os.Stdout, os.Stderr)
 
 	case "view", "verify":
 		u, err := dyn.Resource(aibomGVR).Namespace(ns).Get(ctx, positional[0], metav1.GetOptions{})
@@ -287,6 +311,29 @@ Flags:
 		return nil
 	}
 	return nil
+}
+
+// listAIBOMs yields one page at a time in the order returned by the API.
+func listAIBOMs(ctx context.Context, resource dynamic.ResourceInterface) iter.Seq2[*unstructured.Unstructured, error] {
+	return func(yield func(*unstructured.Unstructured, error) bool) {
+		options := metav1.ListOptions{Limit: 500}
+		for {
+			page, err := resource.List(ctx, options)
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			for i := range page.Items {
+				if !yield(&page.Items[i], nil) {
+					return
+				}
+			}
+			options.Continue = page.GetContinue()
+			if options.Continue == "" {
+				return
+			}
+		}
+	}
 }
 
 // isBoolFlag reports whether the token a names one of fs's boolean
