@@ -55,7 +55,7 @@ func TestWorkloadInfo_SetUpdateForget(t *testing.T) {
 	if got := testutil.CollectAndCount(PodInfo); got != 2 {
 		t.Fatalf("pod series after churn = %d, want 2", got)
 	}
-	stale := prometheus.Labels{"namespace": "team-a", "pod": "chat-1", "workload_kind": "Deployment", "workload_name": "chat", "runtime": "vllm", "model": "Qwen/Qwen3-0.6B", "served_model": "qwen"}
+	stale := prometheus.Labels{"namespace": "team-a", "pod": "chat-1", "workload_kind": "Deployment", "workload_name": "chat", "category": "inference", "runtime": "vllm", "model": "Qwen/Qwen3-0.6B", "served_model": "qwen"}
 	if PodInfo.Delete(stale) {
 		t.Fatal("stale pod series for chat-1 was still present")
 	}
@@ -90,7 +90,7 @@ func TestWorkloadInfo_NoModelsAndNilSummary(t *testing.T) {
 	if got := testutil.CollectAndCount(WorkloadInfo); got != 1 {
 		t.Fatalf("no-model workload series = %d, want 1 (model=\"\")", got)
 	}
-	if v := testutil.ToFloat64(PodInfo.WithLabelValues("team-a", "x-1", "Deployment", "chat", "", "", "")); v != 1 {
+	if v := testutil.ToFloat64(PodInfo.WithLabelValues("team-a", "x-1", "Deployment", "chat", "inference", "", "", "")); v != 1 {
 		t.Fatalf("no-model pod series value = %v, want 1", v)
 	}
 	// A nil summary (status not yet built) publishes nothing and clears.

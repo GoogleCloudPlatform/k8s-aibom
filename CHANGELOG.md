@@ -31,7 +31,7 @@ All notable changes to k8s-aibom are documented here. The format follows
   series on the existing `/metrics` endpoint: `aibom_workload_info` (one
   per workload per model: namespace, kind, name, category, runtime and
   version, model, model confidence, served model) and `aibom_pod_info`
-  (one per owned pod per model), always `1`, refreshed on every
+  (one per owned pod per model, with the workload category), always `1`, refreshed on every
   reconcile including the unchanged-input fast path, and removed when
   the AIBOM is deleted, including by owner garbage collection. They let
   cAdvisor, DCGM, TPU and cost-allocation series, all keyed by pod, be

@@ -77,7 +77,7 @@ aibom_workload_info{namespace, workload_kind, workload_name, category,
                     runtime, runtime_version, model, model_confidence,
                     served_model} 1
 
-aibom_pod_info{namespace, pod, workload_kind, workload_name,
+aibom_pod_info{namespace, pod, workload_kind, workload_name, category,
                runtime, model, served_model} 1
 ```
 
@@ -85,7 +85,9 @@ aibom_pod_info{namespace, pod, workload_kind, workload_name,
   summary; a workload with no model identity has one series with
   `model=""`. `runtime` and `runtime_version` are the summary's runtime
   (first detected, as the summary already does); empty when none.
-- One `aibom_pod_info` series per owned pod per model. The pod set is
+- One `aibom_pod_info` series per owned pod per model. It carries the
+  workload `category` so a consumer can select one kind of workload
+  (`category="inference"` for serving cost) without a second join. The pod set is
   the one the per-kind reconcilers already gather for digest
   resolution (`scraper.Workload.Pods`), so it is exactly the pods the
   document's evidence came from. Rolled-up workloads (Design 005)

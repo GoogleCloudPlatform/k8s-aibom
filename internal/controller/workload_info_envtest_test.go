@@ -95,7 +95,7 @@ func TestIntegration_WorkloadInfoSeries_Lifecycle(t *testing.T) {
 	mustCreate(t, env.k8sClient, ctx, pod)
 	podLabels := prometheus.Labels{
 		"namespace": ns, "pod": pod.Name, "workload_kind": "Deployment", "workload_name": "serve",
-		"runtime": a.Status.Summary.Runtime.Name, "model": a.Status.Summary.Models[0].Identity, "served_model": "qwen",
+		"category": a.Status.Summary.Workload.Category, "runtime": a.Status.Summary.Runtime.Name, "model": a.Status.Summary.Models[0].Identity, "served_model": "qwen",
 	}
 	eventually(t, 15*time.Second, 250*time.Millisecond, func() error {
 		if v := testutil.ToFloat64(metrics.PodInfo.With(podLabels)); v != 1 {
