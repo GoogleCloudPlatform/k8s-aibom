@@ -45,6 +45,25 @@ All notable changes to k8s-aibom are documented here. The format follows
   readers:** a workload whose model was listed twice (arg + env var) now
   has one summary entry; read the document for every source.
 
+### API contract
+
+- **`status.summary.runtimes` lists every attributed runtime** (#336).
+  `status.summary.runtime` held only the first runtime component in the
+  document, so a workload running vLLM with a LiteLLM proxy beside it
+  summarised as `litellm` alone. The new list carries every distinct
+  runtime in document order, in the shape of `runtime`
+  (`name`, `version`, `confidence`). Additive field in both served
+  versions; CRDs regenerated in both charts. `status.summary.runtime`
+  stays as the first entry and is deprecated in the API godoc.
+  `kubectl aibom summary` shows the list, and `kubectl aibom find
+  --runtime` matches it, so a row whose document is not inline is no
+  longer excluded with a warning when its summary lists the runtime.
+  The `Runtime` printer column still shows the first runtime, since
+  CRD printer columns print only the first JSONPath result.
+  **Note for downstream readers** (dashboards, AICR health checks):
+  read `status.summary.runtimes`; `status.summary.runtime` stays
+  populated for compatibility.
+
 ### Added
 
 - **Model identity as a metrics dimension** (#411, Design 011). Two info
@@ -77,6 +96,36 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- Page AIBOM lists in `kubectl aibom summary` and `find`, preserving table output (#403).
+
+- **A model env var that refers to another env var names the model, not
+  the reference.** `HF_MODEL_ID` (or `MODEL_NAME`, `NIM_MODEL_NAME`,
+  `NIM_SERVED_MODEL_NAME`) set to `$(MODEL_ID)` or `$(ORG)/gemma-2-2b`
+  produced a model component named by the reference text, which also
+  reached `status.summary.models` and `kubectl aibom find --model`. The
+  kubelet expands such references from the entries before them, so the
+  values in a container's `env` or a NIMService's `spec.env` are now
+  read that way, as model args are since #391. A reference whose value
+  the spec does not state (`valueFrom`, `envFrom`, a Service link, a
+  later entry, undefined) names no model. A workload whose only signal
+  was such a reference is now unresolved and gets no AIBOM, so an
+  existing one is removed. `identity.envVarName` lists the referenced
+  names after the variable's own name. Values without a `$` are read as
+  before.
+
+- **A container whose status reports a bare image ID keeps its pod
+  digest.** When the node's copy of an image has no tag, for example
+  after a moving tag such as `:latest` was pulled again, the runtime
+  reports `status.containerStatuses[].image` as the image ID
+  (`sha256:...`). The image-name guard compared the spec's image name
+  against `sha256`, skipped the status, and the container was left
+  `unresolved`. The guard now reads the name from the repository digest
+  in `imageID` in that case; a status whose `imageID` is a bare ID too,
+  or names another image, is still skipped.
+
+- The no-op CRD update integration test checks events for the watch it
+  exercises, so another watch finishing startup cannot fail it (#428).
+
 - **NIMService model locators keep their `spec.env` index past a
   malformed entry.** A `spec.env` entry that was not an object or did
   not decode was recorded and dropped from the list, so every later
@@ -84,6 +133,13 @@ All notable changes to k8s-aibom are documented here. The format follows
   the wrong index (`spec.env[0](NIM_MODEL_NAME)` for the entry at
   `spec.env[1]`). The entry is now left in place with no stated value,
   as `spec.args` already does (#430).
+
+- **`aibom_pod_info` lists only the pods a Job or CronJob owns.** The
+  Job and CronJob reconcilers added a Pod built from the pod template to
+  the workload's pods. No scraper read it, but the identity series did,
+  so every Job and CronJob AIBOM published an `aibom_pod_info` series
+  with `pod=""` next to its real pods. That series joins to no pod. The
+  template Pod is no longer added.
 
 - **The controller no longer risks a 30-second hang on shutdown.**
   controller-runtime v0.24's default priority queue can deadlock while a
@@ -118,6 +174,34 @@ All notable changes to k8s-aibom are documented here. The format follows
   was detected), so the value follows adds, deletes and restarts. The
   example Grafana dashboard gains a "Tracked Workloads (by Category)"
   panel.
+
+- **The agent and training scrapers no longer take other images in a
+  framework's namespace for the framework.** The `langflow`, `flowise`,
+  `chainlit`, `haystack`, `pytorch`, `kuberay`, `jax` and `accelerate`
+  image patterns ended in `.*`, so any image whose name starts with the
+  framework's matched: a Deployment running deepset's annotation tool
+  (`deepset/haystack-annotation`) or the Haystack demo images got
+  category `agent` and a `haystack` component, and a Job running
+  `rayproject/ray-deps` or `pytorch/pytorch-binary-docker-image-ubuntu16.04`
+  got category `training`. The patterns now end at the image-name
+  boundary, as the vector-database patterns do since #210. The
+  frameworks' own published variants still match: Langflow's backend,
+  frontend, all and ep images and their nightlies, `flowiseai/flowise-worker`,
+  `deepset/haystack-cpu`, `-gpu` and `-m1`, `rayproject/ray-ml` and
+  `ray-llm`, and `huggingface/accelerate-cpu` and `-gpu`.
+
+- **Dynamo and KServe fields of the wrong type are recorded, not read as
+  absent.** A DynamoGraphDeployment `spec.components` or component
+  `roles` that is not a list, or a DynamoComponentDeployment `spec` that
+  is not an object, dropped every component or role under it without an
+  extraction error, where DisaggregatedSet already records a
+  `spec.roles` that is not a list. A KServe InferenceService
+  `storageUri`, `runtime`, `modelFormat` (or its `name` or `version`) or
+  `serviceAccountName` of the wrong type dropped the declared model or
+  runtime the same way. Each is now recorded as an extraction error
+  (`spec.components: not a list; skipped`,
+  `spec.predictor.model.storageUri: not a string (int64); skipped`) and
+  the rest of the CR is still read.
 
 ## [1.7.0] - 2026-11-24
 
@@ -423,21 +507,6 @@ API schema do not change.
   fixed toolchain; `govulncheck` is clean again. No change in behaviour.
 
 ### Fixed
-
-- **A model env var that refers to another env var names the model, not
-  the reference.** `HF_MODEL_ID` (or `MODEL_NAME`, `NIM_MODEL_NAME`,
-  `NIM_SERVED_MODEL_NAME`) set to `$(MODEL_ID)` or `$(ORG)/gemma-2-2b`
-  produced a model component named by the reference text, which also
-  reached `status.summary.models` and `kubectl aibom find --model`. The
-  kubelet expands such references from the entries before them, so the
-  values in a container's `env` or a NIMService's `spec.env` are now
-  read that way, as model args are since #391. A reference whose value
-  the spec does not state (`valueFrom`, `envFrom`, a Service link, a
-  later entry, undefined) names no model. A workload whose only signal
-  was such a reference is now unresolved and gets no AIBOM, so an
-  existing one is removed. `identity.envVarName` lists the referenced
-  names after the variable's own name. Values without a `$` are read as
-  before.
 
 - **A vector database, agent framework, training or evaluation image
   written with `docker.io/` is recognized.** The `vectordb.spec`,
