@@ -2,6 +2,8 @@
 
 k8s-aibom makes the AI identity of every workload a Kubernetes-native fact, derived rather than declared: which model, runtime, agent framework and provider each inference service, agent stack, RAG pipeline, training job or evaluation harness runs, read from the workload itself with the evidence and a confidence grade on every attribute. An unprivileged controller serves that fact as a [CycloneDX 1.6 ML-BOM][cyclonedx-ml] document per workload, and a status summary on the `AIBOM` resource; Prometheus series follow in v1.8. No labels required, no pods touched.
 
+Runs on any conformant Kubernetes cluster: GKE, EKS, AKS, OpenShift and on-prem. Nothing in the controller depends on Google Cloud; the Cloud Storage sink is optional.
+
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![CycloneDX 1.6 ML-BOM](https://img.shields.io/badge/CycloneDX-1.6%20ML--BOM-success.svg)](https://cyclonedx.org/capabilities/mlbom/)
 [![Static Analysis](https://github.com/GoogleCloudPlatform/k8s-aibom/actions/workflows/static-analysis.yml/badge.svg)](https://github.com/GoogleCloudPlatform/k8s-aibom/actions/workflows/static-analysis.yml)

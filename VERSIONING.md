@@ -35,7 +35,11 @@ version:
    "Document shape (one transition, v1.7.0)" section lists every change
    and docs/schema-divergences.md records the reasoning; determinism
    within a release is unchanged.
-3. **The Helm chart values interface.**
+3. **The Helm chart values interface**, and where the CRDs ship: the
+   main `k8s-aibom` chart carries both CRDs in its `crds/` directory
+   through 1.x, identical to the ones in the `k8s-aibom-crds` chart.
+   Moving them to the CRDs chart only is a breaking change and
+   requires a MAJOR version.
 4. **The namespace opt-in contract** (`aibom.k8saibom.dev/enabled=true`).
 
 Anything under `internal/` is not a contract. Consumers must not import
