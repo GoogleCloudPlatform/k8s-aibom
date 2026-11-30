@@ -10,7 +10,7 @@ two info series:
 aibom_workload_info{namespace, workload_kind, workload_name, category,
                     runtime, runtime_version, model, model_confidence,
                     served_model} 1
-aibom_pod_info{namespace, pod, workload_kind, workload_name,
+aibom_pod_info{namespace, pod, workload_kind, workload_name, category,
                runtime, model, served_model} 1
 ```
 
@@ -103,6 +103,9 @@ OpenCost's inference cost module attributes GPU, CPU and memory cost per
 model by joining its allocation data with vLLM token metrics on a pod
 label whose value must equal vLLM's `model_name`. `aibom_pod_info`
 carries that value as `served_model` (or `model` when no alias is set)
-without a label on the pod, for every runtime k8s-aibom attributes. Until
+without a label on the pod, for every runtime k8s-aibom attributes. A cost
+tool that should count serving pods only selects
+`aibom_pod_info{category="inference"}`: agent, training and
+vector-database workloads also own pods and can name a model. Until
 the module can read it directly, the allocation join can be done in
 PromQL against an allocation series the same way as above.

@@ -45,9 +45,9 @@ var (
 	PodInfo = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "aibom_pod_info",
-			Help: "Model and runtime identity per pod owned by an AI workload; one series per pod per model, value always 1.",
+			Help: "Model, runtime and workload category per pod owned by an AI workload; one series per pod per model, value always 1.",
 		},
-		[]string{"namespace", "pod", "workload_kind", "workload_name", "runtime", "model", "served_model"},
+		[]string{"namespace", "pod", "workload_kind", "workload_name", "category", "runtime", "model", "served_model"},
 	)
 )
 
@@ -91,7 +91,7 @@ func SetWorkloadInfo(key string, summary *aibomv1beta1.AIBOMSummary, pods []stri
 		for _, pod := range pods {
 			p = append(p, prometheus.Labels{
 				"namespace": summary.Workload.Namespace, "pod": pod, "workload_kind": summary.Workload.Kind, "workload_name": summary.Workload.Name,
-				"runtime": runtime, "model": m.Identity, "served_model": m.ServedName,
+				"category": summary.Workload.Category, "runtime": runtime, "model": m.Identity, "served_model": m.ServedName,
 			})
 		}
 	}
