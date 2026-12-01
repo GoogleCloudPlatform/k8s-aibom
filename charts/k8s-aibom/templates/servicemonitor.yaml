@@ -36,6 +36,12 @@ spec:
   endpoints:
     - port: metrics
       path: /metrics
+      # The controller's series describe other workloads and carry their
+      # namespace and pod. Without honorLabels Prometheus keeps the scrape
+      # target's own namespace and pod and renames the series' labels to
+      # exported_namespace and exported_pod, which breaks every join on
+      # (namespace, pod). Same reason kube-state-metrics sets it.
+      honorLabels: {{ .Values.metrics.serviceMonitor.honorLabels }}
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       scrapeTimeout: {{ .Values.metrics.serviceMonitor.scrapeTimeout }}
 {{- end }}

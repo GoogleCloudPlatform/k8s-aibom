@@ -135,6 +135,12 @@ metrics:
     enabled: false
     interval: 30s
     scrapeTimeout: 10s
+    # Keep the namespace and pod labels the controller puts on its series
+    # (they name the AI workload, not the controller). Set to false to get
+    # the pre-1.8 shape, where Prometheus renames them to
+    # exported_namespace / exported_pod; the per-model rules and dashboard
+    # do not work in that shape.
+    honorLabels: true
     labels: {}
   # Design 011: aibom_workload_info and aibom_pod_info are always exported
   # with the other metrics; they carry each AI workload's (and each owned

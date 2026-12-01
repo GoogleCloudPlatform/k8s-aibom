@@ -59,6 +59,22 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 - Re-read a CRD by name before reporting a watch failure so confirmed
   removals emit `WatchDisabled` with reason `crd-removed` (#415).
+  Every watch failure now triggers one CRD GET by name. Previously,
+  only `NotFound` and `NoMatch` triggered that read.
+  
+- **The chart's ServiceMonitor keeps the workload's `namespace` and
+  `pod` labels** (`honorLabels: true`). The controller's series
+  describe other workloads, so their `namespace` (and, on
+  `aibom_pod_info`, `pod`) collided with the scrape target's own labels
+  and Prometheus renamed them to `exported_namespace` and
+  `exported_pod`. The per-model recording rules and dashboard join on
+  `(namespace, pod)` and matched nothing under the Prometheus Operator.
+  **Upgrade note:** series scraped through the chart's ServiceMonitor
+  that carried `exported_namespace` (sink failures, reconcile outcomes,
+  `aibom_workload_info`) now carry `namespace`; set
+  `metrics.serviceMonitor.honorLabels=false` to keep the old shape.
+  docs/observability/per-model-utilisation.md covers plain scrape
+  configs and Google Cloud Managed Service for Prometheus.
 
 - Page AIBOM lists in `kubectl aibom summary` and `find`, preserving table output (#403).
 
