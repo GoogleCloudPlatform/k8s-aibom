@@ -114,8 +114,9 @@ type crdObservation struct {
 
 // crdWorker reads one candidate's CRD whenever it is kicked.
 type crdWorker struct {
-	w    ThirdPartyWatch
-	kick chan struct{}
+	w     ThirdPartyWatch
+	kick  chan struct{}
+	check chan chan crdObservation
 
 	// Owned by the worker goroutine. state and uid are what this worker
 	// last published as Ready, Unservable or Removed.
@@ -187,7 +188,7 @@ func (s *WatchSupervisor) startDiscovery(ctx context.Context) error {
 	byName := make(map[string]*crdWorker, len(s.Watches))
 	s.crdWorkers = make(map[string]*crdWorker, len(s.Watches))
 	for _, w := range s.Watches {
-		k := &crdWorker{w: w, kick: make(chan struct{}, 1)}
+		k := &crdWorker{w: w, kick: make(chan struct{}, 1), check: make(chan chan crdObservation)}
 		workers = append(workers, k)
 		byName[w.CRD] = k
 		s.crdWorkers[w.Name] = k
@@ -290,9 +291,8 @@ func (s *WatchSupervisor) startDiscovery(ctx context.Context) error {
 	return nil
 }
 
-// runCRDWorker reads its candidate's CRD on each kick, and retries a
-// failed or inconclusive read with its own capped backoff. No timer runs
-// otherwise: discovery is event-driven.
+// runCRDWorker reads its candidate's CRD on each kick or watch failure.
+// Failed or inconclusive reads retry with capped backoff.
 func (s *WatchSupervisor) runCRDWorker(ctx context.Context, k *crdWorker) {
 	log := ctrl.Log.WithName("watch-supervisor").WithValues("kind", k.w.Name, "crd", k.w.CRD)
 	backoff := s.InitialBackoff
@@ -304,17 +304,23 @@ func (s *WatchSupervisor) runCRDWorker(ctx context.Context, k *crdWorker) {
 		}
 	}()
 	for {
+		var checked chan crdObservation
 		select {
 		case <-ctx.Done():
 			return
 		case <-k.kick:
 		case <-retry:
+		case checked = <-k.check:
 		}
 		if timer != nil {
 			timer.Stop()
 			timer, retry = nil, nil
 		}
-		if !s.readCRD(ctx, k, log) {
+		retryRead := s.readCRD(ctx, k, log)
+		if checked != nil {
+			checked <- crdObservation{state: k.state, uid: k.uid}
+		}
+		if !retryRead {
 			backoff = s.InitialBackoff
 			continue
 		}
@@ -523,25 +529,36 @@ func (s *WatchSupervisor) publish(kind string, obs crdObservation) {
 	}
 }
 
-// runnerError records an error from a kind's running watch (probe,
-// list/watch, sync) and reports whether it was a transition into the
-// unhealthy state. An absence-shaped error (NotFound for the resource,
-// or NoMatch) is what a deleted or no-longer-served CRD looks like to
-// a watch before discovery has read the CRD: it is never evidence of
-// anything by itself (amendment A1). It wakes the kind's discovery
-// worker, so a removal or unservable CRD is handled as such (rows 5,
-// 8, 9: WatchDisabled or a reasoned Degraded, not a bare
-// WatchUnhealthy), and it counts as a watch failure only once the
-// streak outlasts CacheSyncTimeout with the CRD still Ready. Every
-// other error is recorded at once, as before.
-func (s *WatchSupervisor) runnerError(w ThirdPartyWatch, err error) bool {
-	if err == nil {
+// runnerError reports a live watch failure after discovery re-reads the
+// CRD by name. A confirmed lifecycle change is handled by apply().
+// NotFound and NoMatch for a still-Ready kind keep their grace period.
+func (s *WatchSupervisor) runnerError(ctx context.Context, w ThirdPartyWatch, uid types.UID, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if k := s.crdWorkers[w.Name]; k != nil {
+		// apply() may cancel this runner and wait for it to return as
+		// soon as discovery publishes a removal. Neither side waits
+		// for the other to receive the reply.
+		checked := make(chan crdObservation, 1)
+		select {
+		case k.check <- checked:
+		case <-ctx.Done():
+			return false
+		}
+		select {
+		case obs := <-checked:
+			if obs.state != crdStateReady || obs.uid != uid {
+				return false
+			}
+		case <-ctx.Done():
+			return false
+		}
+	}
+	if ctx.Err() != nil {
 		return false
 	}
 	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-		if k, ok := s.crdWorkers[w.Name]; ok {
-			k.poke()
-		}
 		s.absentSince.Lock()
 		since, ok := s.absentSince.at[w.Name]
 		if !ok {

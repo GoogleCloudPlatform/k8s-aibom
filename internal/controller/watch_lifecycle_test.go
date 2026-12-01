@@ -64,7 +64,7 @@ func (r *lifecycleRig) events() []string {
 func newLifecycleRig(t *testing.T) *lifecycleRig {
 	t.Helper()
 	r := &lifecycleRig{t: t, s: newApplyTestSupervisor(t)}
-	r.s.runFn = func(ctx context.Context, w ThirdPartyWatch) {
+	r.s.runFn = func(ctx context.Context, w ThirdPartyWatch, _ types.UID) {
 		r.record("start " + w.Name)
 		<-ctx.Done()
 		r.record("stop " + w.Name)
@@ -374,40 +374,50 @@ func TestTrackedKinds_Remove(t *testing.T) {
 	}
 }
 
-// Absence-shaped runner errors wake discovery and only count as a
-// failure once they outlast CacheSyncTimeout; other errors count at
-// once.
+// Absence-shaped runner errors for a still-Ready CRD only count as a
+// failure once they outlast CacheSyncTimeout.
 func TestRunnerError_AbsenceGrace(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
 	s := newApplyTestSupervisor(t)
+	s.InitialBackoff = time.Minute
 	s.CacheSyncTimeout = 200 * time.Millisecond
-	k := &crdWorker{w: s.Watches[0], kick: make(chan struct{}, 1)}
+	reads := &scriptedCRDReader{steps: []func(*unstructured.Unstructured) error{
+		crdStep("A", true), crdStep("A", true), crdStep("A", true), timeoutStep,
+	}}
+	s.CRDReader = reads
+	const uid = types.UID("A")
+	k := &crdWorker{w: s.Watches[0], check: make(chan chan crdObservation), state: crdStateReady, uid: uid}
 	s.crdWorkers = map[string]*crdWorker{dgd: k}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.runCRDWorker(ctx, k)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
 	s.Health.Register(dgd)
 	notFound := apierrors.NewNotFound(schema.GroupResource{Group: "nvidia.com", Resource: "dynamographdeployments"}, "")
 	noMatch := fmt.Errorf("get informer: %w", &meta.NoKindMatchError{GroupKind: gkDGD, SearchedVersions: []string{"v1beta1"}})
 	for _, err := range []error{notFound, noMatch} {
-		if s.runnerError(s.Watches[0], err) {
+		if s.runnerError(ctx, s.Watches[0], uid, err) {
 			t.Errorf("%v: no transition inside the grace window", err)
 		}
 	}
-	select {
-	case <-k.kick:
-	default:
-		t.Error("an absence-shaped error must wake the discovery worker")
+	if reads.n != 2 {
+		t.Fatalf("expected a full CRD read for each failure, got %d", reads.n)
 	}
 	if st, _ := s.Health.Status(dgd); st.Degraded() {
 		t.Errorf("not degraded inside the grace window: %+v", st)
 	}
 	time.Sleep(250 * time.Millisecond)
-	if !s.runnerError(s.Watches[0], notFound) {
+	if !s.runnerError(ctx, s.Watches[0], uid, notFound) {
 		t.Error("past CacheSyncTimeout the streak counts as a failure")
 	}
-	s.clearAbsent(dgd)
-	h2 := newApplyTestSupervisor(t)
-	h2.crdWorkers = map[string]*crdWorker{}
-	h2.Health.Register(dgd)
-	if !h2.runnerError(h2.Watches[0], apierrors.NewServiceUnavailable("webhook down")) {
-		t.Error("other errors count at once")
+	s.Health.MarkHealthy(dgd)
+	if !s.runnerError(ctx, s.Watches[0], uid, apierrors.NewServiceUnavailable("webhook down")) {
+		t.Error("an inconclusive CRD read must not hide a genuine watch failure")
+	}
+	if obs := s.observation(dgd); obs.state == crdStateRemoved {
+		t.Errorf("a CRD read error must not remove the kind: %+v", obs)
 	}
 }
 

@@ -57,6 +57,9 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- Re-read a CRD by name before reporting a watch failure so confirmed
+  removals emit `WatchDisabled` with reason `crd-removed` (#415).
+
 - Page AIBOM lists in `kubectl aibom summary` and `find`, preserving table output (#403).
 
 - **A model env var that refers to another env var names the model, not
