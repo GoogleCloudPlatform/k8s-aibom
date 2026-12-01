@@ -529,14 +529,18 @@ func (s *WatchSupervisor) publish(kind string, obs crdObservation) {
 	}
 }
 
-// runnerError reports a live watch failure after discovery re-reads the
-// CRD by name. A confirmed lifecycle change is handled by apply().
-// NotFound and NoMatch for a still-Ready kind keep their grace period.
+// runnerError asks discovery for one CRD GET by name after any live watch
+// failure. Previously only NotFound and NoMatch triggered this read.
+// The full read establishes lifecycle state (Design 004 amendment A1).
+// apply() handles an unservable, removed, or replaced CRD first (rows
+// 5, 8, and 9). NotFound and NoMatch on the same Ready CRD still honor
+// CacheSyncTimeout before marking the watch unhealthy.
 func (s *WatchSupervisor) runnerError(ctx context.Context, w ThirdPartyWatch, uid types.UID, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
 	if k := s.crdWorkers[w.Name]; k != nil {
+		ctrl.Log.WithName("watch-supervisor").V(1).Info("holding watch failure for CRD read", "kind", w.Name, "err", err.Error())
 		// apply() may cancel this runner and wait for it to return as
 		// soon as discovery publishes a removal. Neither side waits
 		// for the other to receive the reply.

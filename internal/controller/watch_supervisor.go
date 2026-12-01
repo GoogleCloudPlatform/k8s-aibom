@@ -160,8 +160,10 @@ type WatchSupervisor struct {
 	activated   map[string]bool
 	life        map[string]kindLife
 	lagReported map[string]int
-	// crdWorkers lets a runner ask discovery for a fresh CRD read
-	// after a watch failure. Read-only after startDiscovery.
+	// crdWorkers routes each failing watch to its kind's discovery worker.
+	// The worker's full CRD read determines lifecycle state and lets apply()
+	// handle lifecycle changes before the runner reports a watch failure.
+	// Read-only after startDiscovery.
 	crdWorkers map[string]*crdWorker
 	// Workers publish informer and candidate read failures here; only
 	// the serialized apply loop mutates the aggregate WatchHealth entry.
