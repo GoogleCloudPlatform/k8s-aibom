@@ -67,6 +67,28 @@ which is its default under the GPU Operator.
    [grafana/dashboard.json](https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/grafana/dashboard.json),
    is separate and unchanged.
 
+   The series must reach Prometheus with their own `namespace` and
+   `pod` labels, which name the AI workload. The chart's ServiceMonitor
+   sets `honorLabels: true` for that. With any other scrape, do the
+   same or the join finds nothing, because Prometheus renames the two
+   labels to `exported_namespace` and `exported_pod`:
+
+   - a plain scrape config: `honor_labels: true` on the job;
+   - Google Cloud Managed Service for Prometheus (`PodMonitoring`):
+     copy the labels back with `metricRelabeling`:
+
+     ```yaml
+     metricRelabeling:
+       - action: replace
+         sourceLabels: [exported_namespace]
+         regex: (.+)
+         targetLabel: namespace
+       - action: replace
+         sourceLabels: [exported_pod]
+         regex: (.+)
+         targetLabel: pod
+     ```
+
 2. Opt a namespace in and let the controller attribute its workloads:
 
    ```bash
