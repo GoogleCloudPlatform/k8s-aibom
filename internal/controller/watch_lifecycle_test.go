@@ -421,6 +421,40 @@ func TestRunnerError_AbsenceGrace(t *testing.T) {
 	}
 }
 
+func TestRunnerError_IgnoresPreviousCRDUID(t *testing.T) {
+	s := newApplyTestSupervisor(t)
+	w := s.Watches[0]
+	reads := &scriptedCRDReader{steps: []func(*unstructured.Unstructured) error{crdStep("B", true)}}
+	s.CRDReader = reads
+	worker := &crdWorker{
+		w:     w,
+		check: make(chan chan crdObservation),
+		state: crdStateReady,
+		uid:   "B",
+	}
+	s.crdWorkers = map[string]*crdWorker{w.Name: worker}
+	s.Health.MarkHealthy(w.Name)
+	before, _ := s.Health.Status(w.Name)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.runCRDWorker(ctx, worker)
+	}()
+	reported := s.runnerError(ctx, w, "A", apierrors.NewServiceUnavailable("old watch failed"))
+	cancel()
+	<-done
+
+	if reads.n != 1 {
+		t.Fatalf("expected one full CRD read, got %d", reads.n)
+	}
+	after, _ := s.Health.Status(w.Name)
+	if reported || after != before {
+		t.Errorf("failure from UID A changed the health of UID B: before=%+v after=%+v", before, after)
+	}
+}
+
 // The discovery worker's per-generation classification (A1).
 func TestReadCRD_Lifecycle(t *testing.T) {
 	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{testDGDGVK.GroupVersion()})

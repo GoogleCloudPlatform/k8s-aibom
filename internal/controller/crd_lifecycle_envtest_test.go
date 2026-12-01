@@ -264,6 +264,7 @@ type blockedDGDProbe struct {
 	client.Reader
 	armed   chan struct{}
 	started chan struct{}
+	stopped chan error
 }
 
 func (r *blockedDGDProbe) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -275,7 +276,12 @@ func (r *blockedDGDProbe) List(ctx context.Context, list client.ObjectList, opts
 			default:
 			}
 			<-ctx.Done()
-			return ctx.Err()
+			err := ctx.Err()
+			select {
+			case r.stopped <- err:
+			default:
+			}
+			return err
 		default:
 		}
 	}
@@ -283,7 +289,11 @@ func (r *blockedDGDProbe) List(ctx context.Context, list client.ObjectList, opts
 }
 
 func TestIntegration_CRDLifecycle_RemovalCancelsProbe(t *testing.T) {
-	probe := &blockedDGDProbe{armed: make(chan struct{}), started: make(chan struct{}, 1)}
+	probe := &blockedDGDProbe{
+		armed:   make(chan struct{}),
+		started: make(chan struct{}, 1),
+		stopped: make(chan error, 1),
+	}
 	env := startEnvTestWith(t, envTestOptions{
 		events: true,
 		tune: func(s *WatchSupervisor) {
@@ -302,6 +312,14 @@ func TestIntegration_CRDLifecycle_RemovalCancelsProbe(t *testing.T) {
 	}
 	deleteCRD(t, env.k8sClient, dgdCRDName)
 	waitDisabledFor(t, env.watchHealth, dgd, DisabledCRDRemoved)
+	select {
+	case err := <-probe.stopped:
+		if err != context.Canceled {
+			t.Fatalf("probe stopped with %v, want context.Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("probe did not report why it stopped")
+	}
 	events.wait(t, EventReasonWatchDisabled, dgd)
 
 	if n := events.count(EventReasonWatchUnhealthy, dgd); n != 0 {
