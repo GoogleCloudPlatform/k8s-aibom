@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,6 +256,127 @@ func TestIntegration_CRDLifecycle_RemovedIsSwept(t *testing.T) {
 		t.Error("other supervised kinds are unaffected")
 	}
 	requireManagerRunning(t, env)
+}
+
+// blockedDGDProbe holds a list in flight until the supervisor cancels
+// the probe's context while retiring the watch.
+type blockedDGDProbe struct {
+	client.Reader
+	armed   chan struct{}
+	started chan struct{}
+	stopped chan error
+}
+
+func (r *blockedDGDProbe) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if u, ok := list.(*unstructured.UnstructuredList); ok && u.GroupVersionKind() == listGVK(testDGDGVK) {
+		select {
+		case <-r.armed:
+			select {
+			case r.started <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			err := ctx.Err()
+			select {
+			case r.stopped <- err:
+			default:
+			}
+			return err
+		default:
+		}
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+func TestIntegration_CRDLifecycle_RemovalCancelsProbe(t *testing.T) {
+	probe := &blockedDGDProbe{
+		armed:   make(chan struct{}),
+		started: make(chan struct{}, 1),
+		stopped: make(chan error, 1),
+	}
+	env := startEnvTestWith(t, envTestOptions{
+		events: true,
+		tune: func(s *WatchSupervisor) {
+			probe.Reader = s.APIReader
+			s.APIReader = probe
+		},
+	})
+	events := &eventLog{rec: env.recorder}
+	waitHealthy(t, env.watchHealth, dgd)
+
+	close(probe.armed)
+	select {
+	case <-probe.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no DynamoGraphDeployment probe in flight")
+	}
+	deleteCRD(t, env.k8sClient, dgdCRDName)
+	waitDisabledFor(t, env.watchHealth, dgd, DisabledCRDRemoved)
+	select {
+	case err := <-probe.stopped:
+		if err != context.Canceled {
+			t.Fatalf("probe stopped with %v, want context.Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("probe did not report why it stopped")
+	}
+	events.wait(t, EventReasonWatchDisabled, dgd)
+
+	if n := events.count(EventReasonWatchUnhealthy, dgd); n != 0 {
+		t.Errorf("canceling a probe on removal must not emit WatchUnhealthy: %q", events.all())
+	}
+}
+
+// removedDGDProbe makes a workload list fail before discovery learns
+// that the CRD is gone. A subsequent full GET of that CRD sees NotFound.
+type removedDGDProbe struct {
+	client.Reader
+	armed  atomic.Bool
+	failed atomic.Bool
+}
+
+func (r *removedDGDProbe) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if u, ok := list.(*unstructured.UnstructuredList); ok && u.GroupVersionKind() == listGVK(testDGDGVK) && r.armed.Load() {
+		r.failed.Store(true)
+		return apierrors.NewServiceUnavailable("test: workload list failed")
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+func (r *removedDGDProbe) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if u, ok := obj.(*unstructured.Unstructured); ok && u.GroupVersionKind() == crdGVK && key.Name == dgdCRDName && r.failed.Load() {
+		return apierrors.NewNotFound(crdGVR.GroupResource(), key.Name)
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestIntegration_CRDLifecycle_ProbeFailureRechecksCRD(t *testing.T) {
+	probe := &removedDGDProbe{}
+	env := startEnvTestWith(t, envTestOptions{
+		events: true,
+		tune: func(s *WatchSupervisor) {
+			probe.Reader = s.APIReader
+			s.APIReader = probe
+		},
+	})
+	events := &eventLog{rec: env.recorder}
+	waitHealthy(t, env.watchHealth, dgd)
+	probe.armed.Store(true)
+
+	eventually(t, 15*time.Second, 100*time.Millisecond, func() error {
+		st, _ := env.watchHealth.Status(dgd)
+		if st.Degraded() {
+			t.Fatalf("removal was reported as a watch failure: %+v", st)
+		}
+		if !st.Disabled || st.DisabledReason != DisabledCRDRemoved {
+			return fmt.Errorf("waiting for confirmed removal: %+v", st)
+		}
+		return nil
+	})
+	events.wait(t, EventReasonWatchDisabled, dgd)
+	if n := events.count(EventReasonWatchUnhealthy, dgd); n != 0 {
+		t.Errorf("confirmed removal emitted %d WatchUnhealthy events: %q", n, events.all())
+	}
 }
 
 // Row 9, quickly: delete the CRD and re-create it at once (new UID),

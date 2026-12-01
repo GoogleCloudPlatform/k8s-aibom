@@ -160,9 +160,10 @@ type WatchSupervisor struct {
 	activated   map[string]bool
 	life        map[string]kindLife
 	lagReported map[string]int
-	// crdWorkers by kind name, so a runner seeing an absence-shaped
-	// error can ask discovery to re-read its CRD. Read-only after
-	// startDiscovery.
+	// crdWorkers routes each failing watch to its kind's discovery worker.
+	// The worker's full CRD read determines lifecycle state and lets apply()
+	// handle lifecycle changes before the runner reports a watch failure.
+	// Read-only after startDiscovery.
 	crdWorkers map[string]*crdWorker
 	// Workers publish informer and candidate read failures here; only
 	// the serialized apply loop mutates the aggregate WatchHealth entry.
@@ -192,7 +193,7 @@ type WatchSupervisor struct {
 	fanoutReq chan struct{}
 	// runFn runs one kind's watch until its context ends; s.run unless a
 	// unit test substitutes a fake runner.
-	runFn func(context.Context, ThirdPartyWatch)
+	runFn func(context.Context, ThirdPartyWatch, types.UID)
 
 	// Knobs with production defaults; tests shorten them.
 	InitialBackoff   time.Duration // default 5s
@@ -378,7 +379,7 @@ func (s *WatchSupervisor) apply(allowed config.WorkloadKindSet) {
 
 		switch cur.state {
 		case crdStateReady:
-			s.applyAllowlist(w, gk, allowed)
+			s.applyAllowlist(w, gk, cur.uid, allowed)
 		case crdStateUnservable:
 			// No runner while unservable. Exclusion still disables and
 			// sweeps (row 7); an allowed kind is Degraded, including one
@@ -449,7 +450,7 @@ type kindLife struct {
 // Design 006: start an allowed kind that is not running (rows 2, 6,
 // 10), stop and disable one no longer allowed (row 7), and disable an
 // excluded one (row 3).
-func (s *WatchSupervisor) applyAllowlist(w ThirdPartyWatch, gk schema.GroupKind, allowed config.WorkloadKindSet) {
+func (s *WatchSupervisor) applyAllowlist(w ThirdPartyWatch, gk schema.GroupKind, uid types.UID, allowed config.WorkloadKindSet) {
 	_, running := s.runners[w.Name]
 	switch {
 	case allowed.Allows(gk) && !running:
@@ -462,7 +463,7 @@ func (s *WatchSupervisor) applyAllowlist(w ThirdPartyWatch, gk schema.GroupKind,
 		go func() {
 			defer s.wg.Done()
 			defer close(r.done)
-			s.runFn(kctx, w)
+			s.runFn(kctx, w, uid)
 		}()
 	case !allowed.Allows(gk) && running:
 		s.stopRunner(w)
@@ -587,12 +588,12 @@ func (s *WatchSupervisor) defaults() {
 
 // run is the per-kind supervision loop: probe, run until failure,
 // record, back off, repeat.
-func (s *WatchSupervisor) run(ctx context.Context, w ThirdPartyWatch) {
+func (s *WatchSupervisor) run(ctx context.Context, w ThirdPartyWatch, uid types.UID) {
 	log := ctrl.Log.WithName("watch-supervisor").WithValues("kind", w.Name)
 	backoff := s.InitialBackoff
 	for {
 		if err := s.probe(ctx, w); err != nil {
-			s.runnerError(w, err)
+			s.runnerError(ctx, w, uid, err)
 			log.Info("probe failed; will retry", "err", err.Error(), "retryIn", backoff.String())
 			if !sleepCtx(ctx, backoff) {
 				return
@@ -601,7 +602,7 @@ func (s *WatchSupervisor) run(ctx context.Context, w ThirdPartyWatch) {
 			continue
 		}
 		backoff = s.InitialBackoff
-		err := s.runOnce(ctx, w, log)
+		err := s.runOnce(ctx, w, uid, log)
 		if ctx.Err() != nil {
 			return
 		}
@@ -609,7 +610,7 @@ func (s *WatchSupervisor) run(ctx context.Context, w ThirdPartyWatch) {
 		// already (e.g. the conversion-webhook message); do not
 		// overwrite it with the generic sync-timeout error.
 		if st, ok := s.Health.Status(w.Name); !ok || !st.Degraded() {
-			s.runnerError(w, err)
+			s.runnerError(ctx, w, uid, err)
 		}
 		log.Info("watch stopped; will rebuild", "err", err.Error(), "retryIn", backoff.String())
 		if !sleepCtx(ctx, backoff) {
@@ -655,17 +656,15 @@ func (s *WatchSupervisor) probe(ctx context.Context, w ThirdPartyWatch) error {
 
 // runOnce builds a fresh cache and controller for the kind and runs them
 // until the controller returns (sync timeout, start error) or ctx ends.
-func (s *WatchSupervisor) runOnce(ctx context.Context, w ThirdPartyWatch, log logr.Logger) error {
+func (s *WatchSupervisor) runOnce(ctx context.Context, w ThirdPartyWatch, uid types.UID, log logr.Logger) error {
 	kctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	kindCache, err := cache.New(s.Config, cache.Options{
 		Scheme: s.Scheme,
 		Mapper: s.Mapper,
-		DefaultWatchErrorHandler: func(_ context.Context, _ *toolscache.Reflector, err error) {
-			if err != nil {
-				s.runnerError(w, err)
-			}
+		DefaultWatchErrorHandler: func(ctx context.Context, _ *toolscache.Reflector, err error) {
+			s.runnerError(ctx, w, uid, err)
 		},
 	})
 	if err != nil {
@@ -773,7 +772,7 @@ func (s *WatchSupervisor) runOnce(ctx context.Context, w ThirdPartyWatch, log lo
 				s.clearAbsent(w.Name)
 			}
 			if perr != nil {
-				if s.runnerError(w, perr) {
+				if s.runnerError(ctx, w, uid, perr) {
 					log.Info("watch degraded", "err", perr.Error())
 				}
 			} else if synced != nil && s.isPendingStart(w.Name) {

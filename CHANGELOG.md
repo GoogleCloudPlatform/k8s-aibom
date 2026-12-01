@@ -57,6 +57,11 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- Re-read a CRD by name before reporting a watch failure so confirmed
+  removals emit `WatchDisabled` with reason `crd-removed` (#415).
+  Every watch failure now triggers one CRD GET by name. Previously,
+  only `NotFound` and `NoMatch` triggered that read.
+  
 - **The chart's ServiceMonitor keeps the workload's `namespace` and
   `pod` labels** (`honorLabels: true`). The controller's series
   describe other workloads, so their `namespace` (and, on
