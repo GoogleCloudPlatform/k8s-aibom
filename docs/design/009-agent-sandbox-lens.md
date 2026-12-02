@@ -29,6 +29,10 @@ ai-openshell/openshell v0.1.10, 2026-11-24, formerly NVIDIA/OpenShell):
   `extensions.agents.x-k8s.io/v1beta1`. #330 lists `SandboxTemplate`
   and `SandboxClaim` next to `Sandbox` under `agents.x-k8s.io/v1beta1`;
   they are served from the extensions group.
+  A `Sandbox` AIBOM is keyed by group, kind, namespace and name, not
+  by version. v1beta1 is just the version the controller reads; if
+  Agent Sandbox later serves v1, the controller reads that instead and
+  the AIBOM stays the same.
 - `Sandbox.spec` inlines the blueprint it shares with `SandboxTemplate`:
   `spec.podTemplate.metadata` (labels and annotations only) and
   `spec.podTemplate.spec` (a `PodSpec`). The Sandbox controller creates
