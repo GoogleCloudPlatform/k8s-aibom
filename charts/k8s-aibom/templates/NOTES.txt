@@ -30,3 +30,9 @@ AIBOMControllerConfig named "default". Sinks that read credentials from a
 Secret also need --set rbac.sinkSecretAccess=true (off by default).
 
 Docs: https://github.com/GoogleCloudPlatform/k8s-aibom#readme
+
+Running this on a real cluster? The project collects no usage data, so a
+one-line entry is the only way it learns who uses it. Organization name
+and one sentence are enough:
+
+  https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/ADOPTERS.md

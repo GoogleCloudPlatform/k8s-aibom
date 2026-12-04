@@ -27,6 +27,11 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Added
 
+- **The chart's install notes ask adopters to say so.** The project
+  collects no usage data; `helm install` and `helm upgrade` now end with
+  a pointer to `ADOPTERS.md`, which also accepts an issue in place of a
+  pull request.
+
 - **Model identity as a metrics dimension** (#411, Design 011). Two info
   series on the existing `/metrics` endpoint: `aibom_workload_info` (one
   per workload per model: namespace, kind, name, category, runtime and
