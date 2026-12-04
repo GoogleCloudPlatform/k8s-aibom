@@ -101,6 +101,20 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- **The per-model recording rules and dashboard work when a pod has
+  more than one model entry** (#451). `aibom_pod_info` has one series
+  per pod per model and per served name, and the rules joined to it
+  many-to-one, so one pod with two models, or one model under two
+  names, made the CPU, memory and GPU rules fail to evaluate for every
+  model. Usage is now summed per pod and the inventory reduced to one
+  series per pod per model before the join. A pod counts in full
+  towards each model it serves, so per-model values can overlap. The
+  GPU rules accept dcgm-exporter series scraped with or without
+  `honorLabels`, and the pod and workload counts no longer count a
+  second served name twice. The rules have promtool unit tests
+  (`make test-rules`), run in CI. The series and rules are unreleased;
+  they first ship in this release.
+
 - Re-read a CRD by name before reporting a watch failure so confirmed
   removals emit `WatchDisabled` with reason `crd-removed` (#415).
   Every watch failure now triggers one CRD GET by name. Previously,

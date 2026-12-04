@@ -91,6 +91,21 @@ chart-crds:
 			$$file > charts/k8s-aibom-crds/templates/$$(basename $$file); \
 	done
 
+# test-rules checks the per-model recording rules (Design 011): the
+# chart's PrometheusRule must match grafana/model-attribution-rules.yaml,
+# and the rules must pass their promtool unit tests. Uses promtool from
+# PATH, or the pinned Prometheus image through docker.
+PROMTOOL_IMAGE ?= prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+.PHONY: test-rules
+test-rules:
+	@hack/verify-attribution-rules.sh
+	@if command -v promtool >/dev/null 2>&1; then \
+		promtool test rules grafana/model-attribution-rules_test.yaml; \
+	else \
+		docker run --rm -v "$(CURDIR)/grafana:/rules:ro" --entrypoint promtool $(PROMTOOL_IMAGE) \
+			test rules /rules/model-attribution-rules_test.yaml; \
+	fi
+
 # verify-changelog fails when a released section of CHANGELOG.md differs
 # from the same section at its release tag (an entry merged into a
 # released section). Needs the release tags in the clone.
