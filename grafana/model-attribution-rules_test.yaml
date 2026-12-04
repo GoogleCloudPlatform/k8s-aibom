@@ -57,12 +57,13 @@ tests:
     promql_expr_test:
       # m1 is served by a (2 cores) and b (2 cores); m2 by a only. Pod a
       # counts in full towards both of its models.
-      - expr: aibom:model_cpu_cores:rate2m
+      # Rounded: rate() extrapolation leaves the sum one ulp short of 4.
+      - expr: round(aibom:model_cpu_cores:rate2m, 0.001)
         eval_time: 5m
         exp_samples:
-          - labels: 'aibom:model_cpu_cores:rate2m{model="org/m1",runtime="vllm"}'
+          - labels: '{model="org/m1",runtime="vllm"}'
             value: 4
-          - labels: 'aibom:model_cpu_cores:rate2m{model="org/m2",runtime="vllm"}'
+          - labels: '{model="org/m2",runtime="vllm"}'
             value: 2
       - expr: aibom:model_memory_working_set_bytes
         eval_time: 5m
