@@ -66,7 +66,8 @@ The runtime, base model, and adapters are declared components. Use
 For an adapter, use the URL as its identity and `spec.adapters[i].url`
 as its evidence locator. Record `spec.adapters[i].name` as the
 [engine-side alias][engine-side adapter name] in
-`k8s-aibom:identity:servedModelName`.
+`k8s-aibom:identity:servedModelName`. See [Adapter identity review]
+for the case where two adapters share a URL.
 
 Use the shared image and container matching rules. A digest pinned in an
 image reference has `image_reference` evidence.
@@ -343,8 +344,17 @@ KubeAI v0.25.1 creates, including during replacement or rollout? Are
 there supported paths where the labels are present but the controller
 reference is absent? The proposed rule excludes those Pods.
 
+## Adapter identity review
+
+The BOM builder merges model components with the same name ([#389]).
+Design 008 uses the adapter's source URL as its model identity. If two
+adapters have distinct names and share a URL, which served names should
+appear in the AIBOM and in `aibom_pod_info`?
+
 [#172]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/172
 [#226]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/226
+[#389]: https://github.com/GoogleCloudPlatform/k8s-aibom/pull/389
+[Adapter identity review]: #adapter-identity-review
 [`GOVERNANCE.md`]: ../../GOVERNANCE.md
 [`VERSIONING.md`]: ../../VERSIONING.md
 [Design 004]: 004-watch-isolation.md
