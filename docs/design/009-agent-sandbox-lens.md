@@ -83,9 +83,16 @@ Agent Sandbox after k8s-aibom needs no restart.
 - `agents.x-k8s.io/v1alpha1` Sandboxes. Clusters on Agent Sandbox v0.4.x
   or earlier serve only v1alpha1 and are not covered; OpenShell's
   fallback to it is not followed.
-- The OpenShell supervisor Pod. Owned by the Sandbox through a
-  non-controller reference, it is not rolled up under Design 005 and its
-  image is not recorded. It is OpenShell's control path, not the agent.
+- The OpenShell supervisor. It is OpenShell's control path, not the
+  agent, and its image is not recorded. Where it runs depends on the
+  topology. By default the driver creates one supervisor Pod per
+  sandbox, owned by the Sandbox through a non-controller reference, so
+  it is not rolled up under Design 005. With
+  `supervisor_topology = "gateway"` there is no per-sandbox supervisor
+  Pod: one shared supervisor in the gateway namespace hosts the
+  sandboxes, and the Sandbox carries the
+  `openshell.ai/sandbox-runtime-supervisor-topology` annotation. In both
+  cases nothing from the supervisor appears under the Sandbox.
 - Judging isolation (runtime class, network policy, seccomp). These are
   facts a policy engine can read from the Pod; this lens does not grade
   them.
