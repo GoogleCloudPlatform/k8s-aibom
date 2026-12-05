@@ -32,15 +32,8 @@ naming helper with group `kubeai.org` and kind `Model`. A Model recreated
 with the same name keeps its inventory key. Use its current UID to
 select Pods and identify the published document.
 
-Include the Model UID when computing `status.inputHash`. Use the
-unchanged-input path only when the owner reference and persisted hash
-match the current Model and its inputs. Track recent emissions by
-inventory key and hash after all sink writes and the status write succeed.
-
-The owner reference is written before status. If the status write fails,
-the old or empty hash forces another publish even if the owner reference
-already has the new UID. Wait for the informer to catch up only after a
-recorded successful status write for the same UID and input hash.
+Include the Model UID when computing `status.inputHash` so a replacement
+with the same name and spec gets a document for the new UID.
 
 Use [Design 005]'s ownership rule for direct controller references. For
 image evidence and Pod metrics, select Pods in the Model's namespace whose
@@ -59,15 +52,9 @@ The runtime, base model, and adapters are declared components. Use
 | --- | --- |
 | [`spec.engine`] | Runtime application. Use the mapped name below for the component and `k8s-aibom:runtime:name`. |
 | [`spec.url`] | Base `machine-learning-model` component. Use the source URL as its identity, with existing output redaction. |
-| [`spec.adapters[i]`][adapter-spec] | One `machine-learning-model` component per adapter. |
+| [`spec.adapters[i]`][adapter-spec] | One `machine-learning-model` component per distinct adapter URL, with its [served aliases](#adapter-identity). |
 | [`spec.image`] or owned Pods' [`server` containers] | Prefer the declared image. Otherwise use the images KubeAI selected for the Pods and coalesce identical references. |
 | Owned Pods' `status.containerStatuses[name=server].imageID` | Digest for the matching `server` image, with `pod_status` evidence. |
-
-For an adapter, use the URL as its identity and `spec.adapters[i].url`
-as its evidence locator. Record `spec.adapters[i].name` as the
-[engine-side alias][engine-side adapter name] in
-`k8s-aibom:identity:servedModelName`. See [Adapter identity review]
-for the case where two adapters share a URL.
 
 Use the shared image and container matching rules. A digest pinned in an
 image reference has `image_reference` evidence.
@@ -105,6 +92,16 @@ embedded in the declared image is still available. Pod-derived images and
 observed digests are absent. A tag-only declared image keeps its
 reference with unresolved digest confidence.
 
+#### Adapter identity
+
+Use the adapter URL as the model identity. If several declarations share
+a URL, emit one `machine-learning-model` component and keep each
+`spec.adapters[i].url` evidence locator using [#389]'s indexing. Read the
+[engine-side aliases][engine-side adapter name] from `spec.adapters[i].name`
+in declaration order. Store the first in `k8s-aibom:identity:servedModelName`
+and each further alias in `k8s-aibom:identity:servedModelName:<i>`, starting
+at `:1` as in the [property taxonomy].
+
 ### 3. Discovery, reconciliation and metrics
 
 Add `models.kubeai.org` as a candidate CRD under [Design 004]'s [#226]
@@ -140,43 +137,12 @@ series remain and the Pod series are removed.
 
 ### 4. Resource attribution for Pods that serve adapters
 
-`aibom_pod_info` records each Pod's model entries, including declared
-adapters. The [reference recording rules] use a `group_left` join that
-requires a unique match on `(namespace, pod)` on the inventory side. A
-Pod with a base model and an adapter has two matches.
-
-Update the reference rules, the [Helm PrometheusRule], the
-[packaged Grafana dashboard], and the [observability guide]. Aggregate
-resource samples to one series per Pod, then join with `group_right`.
-Group inventory series by `(namespace, pod, model, runtime)` so aliases
-of one model contribute once. Keep dashboard queries inline so they work
-with Helm recording rules disabled. The CPU rule uses this query.
-
-```promql
-sum by (model, runtime) (
-  sum by (namespace, pod) (
-    rate(container_cpu_usage_seconds_total{container!="",pod!=""}[2m])
-  )
-  * on (namespace, pod) group_right
-  max by (namespace, pod, model, runtime) (aibom_pod_info)
-)
-```
-
-Sum memory by Pod in the same way. For GPU metrics, use the namespace and
-Pod labels from the documented exporter relabeling, and sum utilization
-and count GPU samples per Pod before the join. After joining, sum both
-by model and runtime, then divide the utilization sum by the GPU count
-for a device-weighted average. Each distinct model identity receives the
-Pod's full measured usage. Use the original resource metrics for cluster
-totals because Pods that serve multiple models contribute to each one.
-
-In the recording rules, count distinct `(namespace, pod, model)` for Pods
-per model and distinct `(namespace, workload_kind, workload_name, model)`
-for workloads per model. For the dashboard's overall counts, use the same
-keys without `model`. For CPU by runtime, use one contribution per Pod
-and runtime. For the share of inventoried CPU by model, use each measured
-Pod once in the denominator. Model shares can overlap when a Pod serves
-several models.
+Resource attribution for the lens depends on [#451], fixed in [#452]. A
+KubeAI Pod with a base model and an adapter contributes an
+`aibom_pod_info` series for each. When adapters share a URL, the Pod emits
+one series per alias, with the same `model` label and distinct
+`served_model` values. The shared rules count the Pod's usage once per
+model identity, and usage can overlap across distinct models.
 
 ## Example AIBOM
 
@@ -308,23 +274,11 @@ Use a minimal `envtest` CRD fixture consistent with KubeAI v0.25.1.
    membership cache is empty, then change the Model's declared inputs.
    Verify that status and the sink reflect the changed document and that
    the document has an empty InferencePool membership set.
-
-### Prometheus rules and dashboard
-
-Use `promtool test rules` on the reference rules and the rendered Helm
-rules. Evaluate the queries extracted from the packaged dashboard on the
-same fixture with Helm recording rules disabled. Use the example's three
-Pods and their six inventory series. Give the two running Pods CPU samples
-of 1 and 2 cores, memory samples of 256 and 512 MiB, and GPU utilization
-samples of 20% on the first Pod and 40% and 60% on the second. Leave the
-starting Pod without resource samples. Verify that both model identities
-report 3 CPU cores, 768 MiB, 3 GPUs and 40% mean GPU utilization. Add
-another served name for one model identity and verify that resource
-totals stay the same. Verify that the count rules report three Pods and
-one workload per model, and that the dashboard reports three Pods and
-one workload overall, with or without the extra alias. Verify that the
-CPU-by-runtime panel shows 3 cores and each model's share is 100% of the
-same 3 measured cores.
+8. Add a second adapter name for the same URL in the three-Pod example.
+   Verify that the AIBOM has one component for that URL with both evidence
+   locators and the aliases in `servedModelName` and `servedModelName:1`,
+   in declaration order. Verify nine `aibom_pod_info` series across the
+   three Pods, with both aliases sharing the same `model` label.
 
 ### Scraper unit tests
 
@@ -344,17 +298,11 @@ KubeAI v0.25.1 creates, including during replacement or rollout? Are
 there supported paths where the labels are present but the controller
 reference is absent? The proposed rule excludes those Pods.
 
-## Adapter identity review
-
-The BOM builder merges model components with the same name ([#389]).
-Design 008 uses the adapter's source URL as its model identity. If two
-adapters have distinct names and share a URL, which served names should
-appear in the AIBOM and in `aibom_pod_info`?
-
 [#172]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/172
 [#226]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/226
 [#389]: https://github.com/GoogleCloudPlatform/k8s-aibom/pull/389
-[Adapter identity review]: #adapter-identity-review
+[#451]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/451
+[#452]: https://github.com/GoogleCloudPlatform/k8s-aibom/pull/452
 [`GOVERNANCE.md`]: ../../GOVERNANCE.md
 [`VERSIONING.md`]: ../../VERSIONING.md
 [Design 004]: 004-watch-isolation.md
@@ -362,10 +310,7 @@ appear in the AIBOM and in `aibom_pod_info`?
 [Design 006]: 006-workload-kind-allowlist.md
 [Design 007]: 007-llm-d-lens.md
 [Design 011]: 011-model-identity-as-metrics-dimension.md
-[reference recording rules]: ../../grafana/model-attribution-rules.yaml
-[Helm PrometheusRule]: ../../charts/k8s-aibom/templates/prometheusrule.yaml
-[packaged Grafana dashboard]: ../../charts/k8s-aibom/files/aibom-attribution-dashboard.json
-[observability guide]: ../observability/per-model-utilisation.md
+[property taxonomy]: ../cyclonedx-property-taxonomy.md
 [v0.25.1's API]: https://github.com/kubeai-project/kubeai/blob/v0.25.1/api/k8s/v1/groupversion_info.go#L26-L33
 [sets the Model as controller owner]: https://github.com/kubeai-project/kubeai/blob/v0.25.1/internal/modelcontroller/pod_plan.go#L209-L216
 [stamps the Pod labels]: https://github.com/kubeai-project/kubeai/blob/v0.25.1/internal/modelcontroller/model_controller.go#L290-L307
