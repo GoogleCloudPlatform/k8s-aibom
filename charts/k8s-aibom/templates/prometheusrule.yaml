@@ -17,7 +17,8 @@
 # identity through aibom_pod_info. Rendered only when metrics.enabled and
 # metrics.rules.enabled are set, because it requires the
 # monitoring.coreos.com CRDs. The same rules, for clusters without the
-# Prometheus Operator, are in docs/observability/recording-rules.yaml.
+# Prometheus Operator, are in grafana/model-attribution-rules.yaml;
+# hack/verify-attribution-rules.sh keeps the two identical.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -33,32 +34,64 @@ spec:
   - name: aibom-attribution
     interval: 30s
     rules:
+    # CPU cores per model. Usage is summed per pod and the inventory is reduced
+    # to one series per pod per model before the join, so a pod with two model
+    # entries (two models, or one model under two served names) joins cleanly.
+    # Such a pod counts in full towards each of its models: per-model values
+    # can overlap and do not add up to the cluster total.
     - record: aibom:model_cpu_cores:rate2m
       expr: |
         sum by (model, runtime) (
-          rate(container_cpu_usage_seconds_total{container!="",pod!=""}[2m])
-          * on (namespace, pod) group_left (model, runtime) aibom_pod_info
+          sum by (namespace, pod) (
+            rate(container_cpu_usage_seconds_total{container!="",pod!=""}[2m])
+          )
+          * on (namespace, pod) group_right
+          max by (namespace, pod, model, runtime) (aibom_pod_info)
         )
+    # Working-set memory per model
     - record: aibom:model_memory_working_set_bytes
       expr: |
         sum by (model, runtime) (
-          container_memory_working_set_bytes{container!="",pod!=""}
-          * on (namespace, pod) group_left (model, runtime) aibom_pod_info
+          sum by (namespace, pod) (
+            container_memory_working_set_bytes{container!="",pod!=""}
+          )
+          * on (namespace, pod) group_right
+          max by (namespace, pod, model, runtime) (aibom_pod_info)
         )
-    - record: aibom:model_gpu_util:avg
-      expr: |
-        avg by (model, runtime) (
-          DCGM_FI_DEV_GPU_UTIL
-          * on (namespace, pod) group_left (model, runtime) aibom_pod_info
-        )
+    # GPUs allocated per model (dcgm-exporter: one series per GPU per pod). The
+    # label_replace pair accepts both scrape shapes: namespace/pod naming the
+    # GPU pod, or exported_namespace/exported_pod when the exporter is scraped
+    # without honorLabels.
     - record: aibom:model_gpus_allocated
       expr: |
-        count by (model, runtime) (
-          DCGM_FI_DEV_GPU_UTIL
-          * on (namespace, pod) group_left (model, runtime) aibom_pod_info
+        sum by (model, runtime) (
+          count by (namespace, pod) (
+            label_replace(label_replace(DCGM_FI_DEV_GPU_UTIL, "namespace", "$1", "exported_namespace", "(.+)"), "pod", "$1", "exported_pod", "(.+)")
+          )
+          * on (namespace, pod) group_right
+          max by (namespace, pod, model, runtime) (aibom_pod_info)
         )
+    # GPU utilisation per model, averaged over the GPUs of the pods serving it
+    - record: aibom:model_gpu_util:avg
+      expr: |
+        sum by (model, runtime) (
+          sum by (namespace, pod) (
+            label_replace(label_replace(DCGM_FI_DEV_GPU_UTIL, "namespace", "$1", "exported_namespace", "(.+)"), "pod", "$1", "exported_pod", "(.+)")
+          )
+          * on (namespace, pod) group_right
+          max by (namespace, pod, model, runtime) (aibom_pod_info)
+        )
+        /
+        sum by (model, runtime) (
+          count by (namespace, pod) (
+            label_replace(label_replace(DCGM_FI_DEV_GPU_UTIL, "namespace", "$1", "exported_namespace", "(.+)"), "pod", "$1", "exported_pod", "(.+)")
+          )
+          * on (namespace, pod) group_right
+          max by (namespace, pod, model, runtime) (aibom_pod_info)
+        )
+    # Workloads and pods per model, each counted once whatever its served names
     - record: aibom:model_workloads
-      expr: count by (model) (aibom_workload_info)
+      expr: count by (model) (max by (namespace, workload_kind, workload_name, model) (aibom_workload_info))
     - record: aibom:model_pods
-      expr: count by (model) (aibom_pod_info)
+      expr: count by (model) (max by (namespace, pod, model) (aibom_pod_info))
 {{- end }}

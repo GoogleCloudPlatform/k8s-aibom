@@ -103,12 +103,17 @@ aibom_pod_info{namespace, pod, workload_kind, workload_name, category,
   with its workload, which the workload reconcilers never see. After a
   controller restart the series repopulate on the startup resync.
 
-The reference join, which is the whole feature:
+The reference join, which is the whole feature (amended for #451: usage
+is summed per pod and the inventory reduced to one series per pod per
+model, so a pod with two model entries does not break the join):
 
 ```promql
 sum by (model) (
-  rate(container_cpu_usage_seconds_total{container!="",pod!=""}[2m])
-  * on (namespace, pod) group_left (model, runtime) aibom_pod_info
+  sum by (namespace, pod) (
+    rate(container_cpu_usage_seconds_total{container!="",pod!=""}[2m])
+  )
+  * on (namespace, pod) group_right
+  max by (namespace, pod, model) (aibom_pod_info)
 )
 ```
 

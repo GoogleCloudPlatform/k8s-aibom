@@ -25,15 +25,22 @@ metrics carry as `model_name`.
 
 ```promql
 sum by (model) (
-  rate(container_cpu_usage_seconds_total{container!="",pod!=""}[2m])
-  * on (namespace, pod) group_left (model, runtime) aibom_pod_info
+  sum by (namespace, pod) (
+    rate(container_cpu_usage_seconds_total{container!="",pod!=""}[2m])
+  )
+  * on (namespace, pod) group_right
+  max by (namespace, pod, model) (aibom_pod_info)
 )
 ```
 
-Replace the left-hand side and the same expression answers a different
-question:
+The usage side is summed per pod and the inventory side is reduced to
+one series per pod per model, because `aibom_pod_info` has one series
+per pod per model and per served name: a pod that names two models, or
+one model under two names, would otherwise make the join fail for every
+model. Replace the inner sum and the same expression answers a
+different question:
 
-| Left-hand side | Result |
+| Inner sum over | Result |
 |---|---|
 | `rate(container_cpu_usage_seconds_total[2m])` | CPU cores per model |
 | `container_memory_working_set_bytes` | memory per model |
@@ -107,10 +114,11 @@ which is its default under the GPU Operator.
 - **Shared GPUs.** Time-sliced GPUs report the same utilisation to every
   pod on them; the driver cannot split it. The per-model number is then
   an upper bound for each tenant. MIG instances report cleanly.
-- **Several models in one workload.** Each model gets its own series,
-  so the workload's pods are counted under every model it serves. The
-  dashboard does not divide; a workload like that shows the same
-  utilisation on each of its models.
+- **Several models in one pod.** Each model gets its own series, so a
+  pod counts in full under every model it serves. Nothing divides its
+  usage between them: per-model values can overlap and do not add up to
+  the cluster total. Use the resource metrics themselves for totals.
+  Two served names for one model are one model and count once.
 - **Pods that have not pulled yet.** A pending pod is in
   `aibom_pod_info` but has no cAdvisor series; it contributes nothing
   until it runs.

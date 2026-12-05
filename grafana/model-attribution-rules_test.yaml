@@ -1,0 +1,104 @@
+# Unit tests for model-attribution-rules.yaml (promtool test rules).
+# Run with `make test-rules`. The fixture has the two cases that broke a
+# many-to-one join on aibom_pod_info (#451): a pod that names two models,
+# and a pod whose one model has two served names.
+rule_files:
+  - model-attribution-rules.yaml
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      # Pod a: two containers at 1 core each; serves two models.
+      - series: 'container_cpu_usage_seconds_total{namespace="team",pod="a",container="server"}'
+        values: '0+30x20'
+      - series: 'container_cpu_usage_seconds_total{namespace="team",pod="a",container="sidecar"}'
+        values: '0+30x20'
+      # Pod b: one container at 2 cores; one model under two served names.
+      - series: 'container_cpu_usage_seconds_total{namespace="team",pod="b",container="server"}'
+        values: '0+60x20'
+      # Pod c: not in the inventory; must not appear anywhere.
+      - series: 'container_cpu_usage_seconds_total{namespace="other",pod="c",container="x"}'
+        values: '0+300x20'
+      - series: 'container_memory_working_set_bytes{namespace="team",pod="a",container="server"}'
+        values: '100x20'
+      - series: 'container_memory_working_set_bytes{namespace="team",pod="a",container="sidecar"}'
+        values: '28x20'
+      - series: 'container_memory_working_set_bytes{namespace="team",pod="b",container="server"}'
+        values: '512x20'
+      - series: 'container_memory_working_set_bytes{namespace="other",pod="c",container="x"}'
+        values: '4096x20'
+      # dcgm-exporter, both scrape shapes: pod a with namespace/pod naming
+      # the GPU pod; pod b with exported_namespace/exported_pod and the
+      # exporter's own namespace and pod in namespace/pod. One GPU on a,
+      # two on b.
+      - series: 'DCGM_FI_DEV_GPU_UTIL{namespace="team",pod="a",gpu="0"}'
+        values: '20x20'
+      - series: 'DCGM_FI_DEV_GPU_UTIL{namespace="gpu-operator",pod="dcgm-exporter-x",exported_namespace="team",exported_pod="b",gpu="0"}'
+        values: '40x20'
+      - series: 'DCGM_FI_DEV_GPU_UTIL{namespace="gpu-operator",pod="dcgm-exporter-x",exported_namespace="team",exported_pod="b",gpu="1"}'
+        values: '60x20'
+      # Inventory.
+      - series: 'aibom_pod_info{namespace="team",pod="a",workload_kind="Deployment",workload_name="multi",category="inference",runtime="vllm",model="org/m1",served_model=""}'
+        values: '1x20'
+      - series: 'aibom_pod_info{namespace="team",pod="a",workload_kind="Deployment",workload_name="multi",category="inference",runtime="vllm",model="org/m2",served_model=""}'
+        values: '1x20'
+      - series: 'aibom_pod_info{namespace="team",pod="b",workload_kind="Deployment",workload_name="single",category="inference",runtime="vllm",model="org/m1",served_model="alias-1"}'
+        values: '1x20'
+      - series: 'aibom_pod_info{namespace="team",pod="b",workload_kind="Deployment",workload_name="single",category="inference",runtime="vllm",model="org/m1",served_model="alias-2"}'
+        values: '1x20'
+      - series: 'aibom_workload_info{namespace="team",workload_kind="Deployment",workload_name="multi",category="inference",runtime="vllm",runtime_version="1",model="org/m1",model_confidence="declared",served_model=""}'
+        values: '1x20'
+      - series: 'aibom_workload_info{namespace="team",workload_kind="Deployment",workload_name="multi",category="inference",runtime="vllm",runtime_version="1",model="org/m2",model_confidence="declared",served_model=""}'
+        values: '1x20'
+      - series: 'aibom_workload_info{namespace="team",workload_kind="Deployment",workload_name="single",category="inference",runtime="vllm",runtime_version="1",model="org/m1",model_confidence="declared",served_model="alias-1"}'
+        values: '1x20'
+      - series: 'aibom_workload_info{namespace="team",workload_kind="Deployment",workload_name="single",category="inference",runtime="vllm",runtime_version="1",model="org/m1",model_confidence="declared",served_model="alias-2"}'
+        values: '1x20'
+    promql_expr_test:
+      # m1 is served by a (2 cores) and b (2 cores); m2 by a only. Pod a
+      # counts in full towards both of its models.
+      # Rounded: rate() extrapolation leaves the sum one ulp short of 4.
+      - expr: round(aibom:model_cpu_cores:rate2m, 0.001)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{model="org/m1",runtime="vllm"}'
+            value: 4
+          - labels: '{model="org/m2",runtime="vllm"}'
+            value: 2
+      - expr: aibom:model_memory_working_set_bytes
+        eval_time: 5m
+        exp_samples:
+          - labels: 'aibom:model_memory_working_set_bytes{model="org/m1",runtime="vllm"}'
+            value: 640
+          - labels: 'aibom:model_memory_working_set_bytes{model="org/m2",runtime="vllm"}'
+            value: 128
+      - expr: aibom:model_gpus_allocated
+        eval_time: 5m
+        exp_samples:
+          - labels: 'aibom:model_gpus_allocated{model="org/m1",runtime="vllm"}'
+            value: 3
+          - labels: 'aibom:model_gpus_allocated{model="org/m2",runtime="vllm"}'
+            value: 1
+      # (20 + 40 + 60) / 3 GPUs for m1; 20 / 1 for m2.
+      - expr: aibom:model_gpu_util:avg
+        eval_time: 5m
+        exp_samples:
+          - labels: 'aibom:model_gpu_util:avg{model="org/m1",runtime="vllm"}'
+            value: 40
+          - labels: 'aibom:model_gpu_util:avg{model="org/m2",runtime="vllm"}'
+            value: 20
+      # Two served names for one model on one pod are one pod and one workload.
+      - expr: aibom:model_pods
+        eval_time: 5m
+        exp_samples:
+          - labels: 'aibom:model_pods{model="org/m1"}'
+            value: 2
+          - labels: 'aibom:model_pods{model="org/m2"}'
+            value: 1
+      - expr: aibom:model_workloads
+        eval_time: 5m
+        exp_samples:
+          - labels: 'aibom:model_workloads{model="org/m1"}'
+            value: 2
+          - labels: 'aibom:model_workloads{model="org/m2"}'
+            value: 1

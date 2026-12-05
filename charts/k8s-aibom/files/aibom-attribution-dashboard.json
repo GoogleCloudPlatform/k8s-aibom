@@ -30,7 +30,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (model) (rate(container_cpu_usage_seconds_total{container!=\"\",pod!=\"\"}[2m]) * on (namespace,pod) group_left (model,runtime) aibom_pod_info)",
+     "expr": "sum by (model) (sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{container!=\"\",pod!=\"\"}[2m])) * on (namespace, pod) group_right max by (namespace, pod, model) (aibom_pod_info))",
      "legendFormat": "{{model}}",
      "instant": false,
      "format": "time_series"
@@ -61,7 +61,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (model) (rate(container_cpu_usage_seconds_total{container!=\"\",pod!=\"\"}[2m]) * on (namespace,pod) group_left (model,runtime) aibom_pod_info) / ignoring(model) group_left sum(rate(container_cpu_usage_seconds_total{container!=\"\",pod!=\"\"}[2m]) * on (namespace,pod) group_left (model,runtime) aibom_pod_info)",
+     "expr": "sum by (model) (sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{container!=\"\",pod!=\"\"}[2m])) * on (namespace, pod) group_right max by (namespace, pod, model) (aibom_pod_info)) / ignoring(model) group_left sum(sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{container!=\"\",pod!=\"\"}[2m])) * on (namespace, pod) max by (namespace, pod) (aibom_pod_info))",
      "legendFormat": "{{model}}",
      "instant": false,
      "format": "time_series"
@@ -92,7 +92,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (model) (container_memory_working_set_bytes{container!=\"\",pod!=\"\"} * on (namespace,pod) group_left (model,runtime) aibom_pod_info)",
+     "expr": "sum by (model) (sum by (namespace, pod) (container_memory_working_set_bytes{container!=\"\",pod!=\"\"}) * on (namespace, pod) group_right max by (namespace, pod, model) (aibom_pod_info))",
      "legendFormat": "{{model}}",
      "instant": false,
      "format": "time_series"
@@ -123,7 +123,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (runtime) (rate(container_cpu_usage_seconds_total{container!=\"\",pod!=\"\"}[2m]) * on (namespace,pod) group_left (model,runtime) aibom_pod_info)",
+     "expr": "sum by (runtime) (sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{container!=\"\",pod!=\"\"}[2m])) * on (namespace, pod) group_right max by (namespace, pod, runtime) (aibom_pod_info))",
      "legendFormat": "{{runtime}}",
      "instant": false,
      "format": "time_series"
@@ -154,7 +154,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "avg by (model) (DCGM_FI_DEV_GPU_UTIL * on (namespace,pod) group_left (model,runtime) aibom_pod_info)",
+     "expr": "sum by (model) (sum by (namespace, pod) (label_replace(label_replace(DCGM_FI_DEV_GPU_UTIL, \"namespace\", \"$1\", \"exported_namespace\", \"(.+)\"), \"pod\", \"$1\", \"exported_pod\", \"(.+)\")) * on (namespace, pod) group_right max by (namespace, pod, model) (aibom_pod_info)) / sum by (model) (count by (namespace, pod) (label_replace(label_replace(DCGM_FI_DEV_GPU_UTIL, \"namespace\", \"$1\", \"exported_namespace\", \"(.+)\"), \"pod\", \"$1\", \"exported_pod\", \"(.+)\")) * on (namespace, pod) group_right max by (namespace, pod, model) (aibom_pod_info))",
      "legendFormat": "{{model}}",
      "instant": false,
      "format": "time_series"
@@ -214,7 +214,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "count(aibom_workload_info)",
+     "expr": "count(max by (namespace, workload_kind, workload_name) (aibom_workload_info))",
      "legendFormat": "",
      "instant": false,
      "format": "time_series"
@@ -243,7 +243,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "count(aibom_pod_info)",
+     "expr": "count(max by (namespace, pod) (aibom_pod_info))",
      "legendFormat": "",
      "instant": false,
      "format": "time_series"
@@ -258,7 +258,7 @@
   {
    "id": 9,
    "type": "table",
-   "title": "Inventory: workload \u2192 runtime \u2192 model (from the AIBOM resource)",
+   "title": "Inventory: workload → runtime → model (from the AIBOM resource)",
    "gridPos": {
     "x": 12,
     "y": 20,
