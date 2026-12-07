@@ -45,14 +45,14 @@ without the KubeAI labels. Standalone Pods do not become a reported kind.
 
 ### 2. Inventory and evidence
 
-The runtime, base model, and adapters are declared components. Use
+Report declared facts for the runtime, base model, and adapters. Use
 `crd_field` evidence with the field path that supplies each fact.
 
 | Source | What to record |
 | --- | --- |
 | [`spec.engine`] | Runtime application. Use the mapped name below for the component and `k8s-aibom:runtime:name`. |
-| [`spec.url`] | Base `machine-learning-model` component. Use the source URL as its identity, with existing output redaction. |
-| [`spec.adapters[i]`][adapter-spec] | One `machine-learning-model` component per distinct adapter URL, with its [served aliases](#adapter-identity). |
+| [`spec.url`] | Base model URL. Use the URL as the `machine-learning-model` identity, with existing output redaction. |
+| [`spec.adapters[i]`][adapter-spec] | Adapter URL and [served alias](#adapter-identity). The base model and adapters share a component when their URLs match. |
 | [`spec.image`] or owned Pods' [`server` containers] | Prefer the declared image. Otherwise use the images KubeAI selected for the Pods and coalesce identical references. |
 | Owned Pods' `status.containerStatuses[name=server].imageID` | Digest for the matching `server` image, with `pod_status` evidence. |
 
@@ -94,13 +94,25 @@ reference with unresolved digest confidence.
 
 #### Adapter identity
 
-Use the adapter URL as the model identity. If several declarations share
-a URL, emit one `machine-learning-model` component and keep each
-`spec.adapters[i].url` evidence locator using [#389]'s indexing. Read the
-[engine-side aliases][engine-side adapter name] from `spec.adapters[i].name`
-in declaration order. Store the first in `k8s-aibom:identity:servedModelName`
-and each further alias in `k8s-aibom:identity:servedModelName:<i>`, starting
-at `:1` as in the [property taxonomy].
+Emit one `machine-learning-model` component per distinct URL across the
+base model and adapters. Pair each `spec.adapters[i].url` evidence locator
+with the [engine-side alias][engine-side adapter name] from
+`spec.adapters[i].name` on the same declaration.
+
+For an adapter-only URL, use the unnumbered `k8s-aibom:evidence:locator`
+and `k8s-aibom:identity:servedModelName` for the first declaration. If the
+URL equals `spec.url`, keep `spec.url` as the unnumbered locator and use
+the base model's served name when known. Number the remaining adapter
+pairs `:1`, `:2`, and so on in `spec.adapters` declaration order. Use the
+same suffix for the locator and served name in each pair, following [#389]'s
+evidence indexing and the [property taxonomy].
+
+`status.summary.models` has one entry per distinct URL, with source
+`crd_field` and confidence `declared`. Its `servedName` comes from the
+component's unnumbered served name when known. A base model and two
+adapters with distinct URLs produce three entries. If the adapters share
+a URL distinct from the base, the summary has two entries. An adapter
+that shares the base URL is represented by the base entry.
 
 ### 3. Discovery, reconciliation and metrics
 
@@ -137,12 +149,12 @@ series remain and the Pod series are removed.
 
 ### 4. Resource attribution for Pods that serve adapters
 
-Resource attribution for the lens depends on [#451], fixed in [#452]. A
-KubeAI Pod with a base model and an adapter contributes an
-`aibom_pod_info` series for each. When adapters share a URL, the Pod emits
-one series per alias, with the same `model` label and distinct
-`served_model` values. The shared rules count the Pod's usage once per
-model identity, and usage can overlap across distinct models.
+Resource attribution for the lens depends on [#451], fixed in [#452]. An
+owned Pod contributes `aibom_pod_info` for each model identity. For a URL
+with several served names, including indexed aliases, emit one series per
+distinct name with the same `model` label and distinct `served_model`
+values. The shared rules count the Pod's usage once per model identity,
+and usage can overlap across distinct models.
 
 ## Example AIBOM
 
@@ -275,10 +287,18 @@ Use a minimal `envtest` CRD fixture consistent with KubeAI v0.25.1.
    Verify that status and the sink reflect the changed document and that
    the document has an empty InferencePool membership set.
 8. Add a second adapter name for the same URL in the three-Pod example.
-   Verify that the AIBOM has one component for that URL with both evidence
-   locators and the aliases in `servedModelName` and `servedModelName:1`,
-   in declaration order. Verify nine `aibom_pod_info` series across the
-   three Pods, with both aliases sharing the same `model` label.
+   Verify one adapter component with both evidence locators paired with
+   `servedModelName` and `servedModelName:1` in declaration order. Verify
+   two summary entries, with the first adapter alias on the adapter entry.
+   Verify nine `aibom_pod_info` series across the three Pods, with both
+   adapter aliases sharing the same `model` label.
+9. In the three-Pod example, set `spec.adapters[0].url` to `spec.url`.
+   Verify one model component for the shared URL. Verify that `spec.url`
+   and `llama-3-2-1b` are the unnumbered locator and served name, and that
+   `spec.adapters[0].url` and `support` use suffix `:1`. Verify one
+   `status.summary.models` entry with `servedName` set to `llama-3-2-1b`.
+   Verify six `aibom_pod_info` series across the three Pods, with both
+   served names using `spec.url` as the `model` label.
 
 ### Scraper unit tests
 
@@ -288,8 +308,10 @@ of the same repository with distinct digests and unequal Pod counts.
 Verify that each image component gets the digest reported by its own Pod
 group. With timestamps fixed, reverse the input Pod order and verify
 that both the input hash and the rendered document stay the same.
-Update the external CRD compatibility list and changelog with the
-implementation.
+
+In the implementation PR, update the external CRD compatibility list,
+the `ServedName` field documentation in both API versions,
+[`VERSIONING.md`], and the changelog.
 
 ## Ownership review
 
