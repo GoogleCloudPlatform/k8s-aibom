@@ -21,6 +21,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,6 +73,9 @@ type envTestEnv struct {
 	recorder *record.FakeRecorder
 	// pools is the InferencePool view wired into every reconciler.
 	pools *InferencePoolView
+	// stopManager stops the running manager and waits for it to exit;
+	// later calls do nothing. restartManager uses it.
+	stopManager func()
 }
 
 // envTestOptions varies startEnvTestWith for the late-CRD-discovery
@@ -91,6 +95,9 @@ type envTestOptions struct {
 	beforeManager func(t *testing.T, c client.Client)
 	// pools adjusts the InferencePool view before the manager starts.
 	pools func(*InferencePoolView)
+	// snapshot adjusts the controller configuration before the manager
+	// starts, so the first reconciles already run with it.
+	snapshot func(*config.Snapshot)
 }
 
 // startEnvTest starts an envtest API server, registers schemes, applies
@@ -184,8 +191,29 @@ func startEnvTestWith(t *testing.T, opts envTestOptions) *envTestEnv {
 		t.Fatalf("client.New: %v", err)
 	}
 
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme: scheme,
+	env := &envTestEnv{cfg: cfg, k8sClient: k8sClient, testEnv: te, scheme: scheme}
+	startManager(t, env, opts)
+	return env
+}
+
+// restartManager models a controller restart against the same API
+// server: the running manager stops, and a new one starts with fresh
+// caches, a fresh InferencePool view and fresh reconciler state, while
+// the cluster (AIBOMs included) is kept. opts applies to the new
+// manager only; omitExternalCRDs is ignored (the API server is kept).
+func restartManager(t *testing.T, env *envTestEnv, opts envTestOptions) {
+	t.Helper()
+	env.stopManager()
+	startManager(t, env, opts)
+}
+
+// startManager starts a controller-runtime manager against env's API
+// server with every reconciler registered, as one controller process,
+// and records it on env.
+func startManager(t *testing.T, env *envTestEnv, opts envTestOptions) {
+	t.Helper()
+	mgr, err := ctrl.NewManager(env.cfg, ctrl.Options{
+		Scheme: env.scheme,
 		// Multiple envtests within one Go test process spin up
 		// successive managers; controller-runtime tracks controller
 		// names globally in metrics, so the second registration would
@@ -197,7 +225,11 @@ func startEnvTestWith(t *testing.T, opts envTestOptions) *envTestEnv {
 		t.Fatalf("NewManager: %v", err)
 	}
 
-	configStore := config.NewStore(config.DefaultSnapshot())
+	snap := config.DefaultSnapshot()
+	if opts.snapshot != nil {
+		opts.snapshot(snap)
+	}
+	configStore := config.NewStore(snap)
 
 	tracked := NewTrackedKinds()
 	for _, gk := range []schema.GroupKind{
@@ -293,7 +325,7 @@ func startEnvTestWith(t *testing.T, opts envTestOptions) *envTestEnv {
 	}
 
 	if opts.beforeManager != nil {
-		opts.beforeManager(t, k8sClient)
+		opts.beforeManager(t, env.k8sClient)
 	}
 
 	mgrCtx, mgrCancel := context.WithCancel(context.Background())
@@ -301,33 +333,25 @@ func startEnvTestWith(t *testing.T, opts envTestOptions) *envTestEnv {
 	go func() {
 		mgrErrCh <- mgr.Start(mgrCtx)
 	}()
-	t.Cleanup(func() {
-		mgrCancel()
-		if err := <-mgrErrCh; err != nil && !errors.Is(err, context.Canceled) {
-			t.Logf("manager stopped with error: %v", err)
-		}
-	})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			mgrCancel()
+			if err := <-mgrErrCh; err != nil && !errors.Is(err, context.Canceled) {
+				t.Logf("manager stopped with error: %v", err)
+			}
+		})
+	}
+	t.Cleanup(stop)
 
 	// Wait for the manager's cache to sync before returning.
 	if !mgr.GetCache().WaitForCacheSync(mgrCtx) {
 		t.Fatal("manager cache failed to sync")
 	}
 
-	return &envTestEnv{
-		cfg:         cfg,
-		k8sClient:   k8sClient,
-		testEnv:     te,
-		scheme:      scheme,
-		mgrCtx:      mgrCtx,
-		mgrCancel:   mgrCancel,
-		mgrErrCh:    mgrErrCh,
-		configStore: configStore,
-		watchHealth: watchHealth,
-		observer:    observer,
-		tracked:     tracked,
-		recorder:    fakeRecorder,
-		pools:       pools,
-	}
+	env.mgrCtx, env.mgrCancel, env.mgrErrCh, env.stopManager = mgrCtx, mgrCancel, mgrErrCh, stop
+	env.configStore, env.watchHealth, env.observer = configStore, watchHealth, observer
+	env.tracked, env.recorder, env.pools = tracked, fakeRecorder, pools
 }
 
 // eventually polls fn at small intervals until it returns nil or the

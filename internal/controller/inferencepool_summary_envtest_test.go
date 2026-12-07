@@ -29,6 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	aibomv1beta1 "github.com/GoogleCloudPlatform/k8s-aibom/api/v1beta1"
+	"github.com/GoogleCloudPlatform/k8s-aibom/internal/config"
+	"github.com/GoogleCloudPlatform/k8s-aibom/internal/sink"
 )
 
 // Design 007 §2, Part 2b against a real API server:
@@ -205,6 +207,73 @@ func TestIntegration_InferencePoolSummary_UnavailableInlineIsStatusOnly(t *testi
 		t.Fatal("recovery with unchanged membership must not rebuild the document")
 	}
 	requireManagerRunning(t, env)
+}
+
+// A fresh controller start while the InferencePool CRD is absent: the
+// CRD was removed while no controller ran, so its removal was never
+// observed and the view is inactive from the outset, and the process
+// holds no record of what was published. The summary must change to
+// "unavailable" and keep the published membership, and the document
+// must be neither rebuilt nor re-emitted. An inline document carries its
+// own facts; an external one, whose summary lists pools, is deferred.
+func TestIntegration_InferencePoolSummary_ColdStartWithoutCRD(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		inlineThreshold int64 // 0 keeps the default (inline documents)
+	}{
+		{name: "inline"},
+		{name: "external", inlineThreshold: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := &docSink{}
+			opts := envTestOptions{snapshot: func(s *config.Snapshot) {
+				s.ExternalSinks = []sink.Sink{ds}
+				if tc.inlineThreshold > 0 {
+					s.InlineThreshold = tc.inlineThreshold
+				}
+			}}
+			env := startEnvTestWith(t, opts)
+			ctx := context.Background()
+			c := env.k8sClient
+			ns := "pool-summary-cold-start"
+			mustCreateOptedInNamespace(t, c, ctx, ns)
+			serving := map[string]string{"llm-d.ai/inferenceServing": "true"}
+			createPool(t, c, ctx, ns, "p", serving, "epp")
+			mustCreate(t, c, ctx, poolDeployment(ns, "vllm", serving, nil, "vllm/vllm-openai:v0.6.3"))
+			key := types.NamespacedName{Name: AIBOMNameForWorkload("apps", "Deployment", "vllm"), Namespace: ns}
+			published := []pm{{Pool: ns + "/p", EndpointPicker: "epp"}}
+			n := waitEmitted(t, ds, "vllm", published)
+			waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupKnown)
+			requireNoEmission(t, env, ds, key, "vllm", n, "steady state")
+			before, err := getAIBOM(c, ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inline := before.Status.BOMDocument != nil && before.Status.BOMDocument.Inline != nil; inline != (tc.inlineThreshold == 0) {
+				t.Fatalf("document storage: inline=%v", inline)
+			}
+
+			env.stopManager()
+			deleteCRD(t, c, InferencePoolCRD)
+			restartManager(t, env, opts)
+
+			after := waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupUnavailable)
+			if st := env.pools.State(); st != PoolViewInactive {
+				t.Fatalf("view after a cold start without the CRD: %s", st)
+			}
+			if after.Status.InputHash != before.Status.InputHash || documentSHA(after) != documentSHA(before) ||
+				!reflect.DeepEqual(after.Status.BOMDocument, before.Status.BOMDocument) {
+				t.Fatal("a cold start without the CRD must not change the published document")
+			}
+			if tc.inlineThreshold == 0 {
+				if got, ok := publishedInferencePools(after); !ok || !reflect.DeepEqual(got, published) {
+					t.Fatalf("published membership after the cold start: %v", got)
+				}
+			}
+			requireNoEmission(t, env, ds, key, "vllm", n, "cold start without the CRD")
+			requireManagerRunning(t, env)
+		})
+	}
 }
 
 // The restart limitation narrowed by Part 2b: an external document whose
