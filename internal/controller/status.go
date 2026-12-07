@@ -204,7 +204,8 @@ func (b *StatusBuilder) BuildFastPathStatus(prev *aibomv1beta1.AIBOMStatus, gene
 // match, after extraction errors have been recorded on next.
 func skipFastPathStatusTouch(prev, next *aibomv1beta1.AIBOMStatus) bool {
 	if prev.LastReconciled == nil || prev.ObservedGeneration != next.ObservedGeneration ||
-		prev.ConsecutiveErrors != next.ConsecutiveErrors || !slices.Equal(prev.Conditions, next.Conditions) {
+		prev.ConsecutiveErrors != next.ConsecutiveErrors || !slices.Equal(prev.Conditions, next.Conditions) ||
+		!summaryInferencePoolsEqual(prev.Summary, next.Summary) {
 		return false
 	}
 	age := next.LastReconciled.Sub(prev.LastReconciled.Time)

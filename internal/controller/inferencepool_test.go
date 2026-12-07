@@ -285,6 +285,18 @@ func TestInferencePoolFacts_Decision(t *testing.T) {
 	external := &aibomv1beta1.AIBOM{}
 	noPoolHash, _ := scraper.HashBOMInputs(inputs())
 	externalNoPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: noPoolHash}}
+	// Part 2b: a summary with a lookup state lists the document's pools.
+	// An empty list proves an external document has none, whatever the
+	// input hash says (inputs changed since, or a failed sink blanked it).
+	summaryNoPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: "stale",
+		Summary: &aibomv1beta1.AIBOMSummary{InferencePoolLookup: aibomv1beta1.InferencePoolLookupKnown}}}
+	summaryUnavailableNoPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{
+		Summary: &aibomv1beta1.AIBOMSummary{InferencePoolLookup: aibomv1beta1.InferencePoolLookupUnavailable}}}
+	summaryWithPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: "stale",
+		Summary: &aibomv1beta1.AIBOMSummary{InferencePools: []string{"old"}, InferencePoolLookup: aibomv1beta1.InferencePoolLookupKnown}}}
+	preFeatureSummary := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: "stale",
+		Summary: &aibomv1beta1.AIBOMSummary{Confidence: "declared"}}}
+	const known, unavail = aibomv1beta1.InferencePoolLookupKnown, aibomv1beta1.InferencePoolLookupUnavailable
 
 	usable := usableView(t, pool("ns", "new", map[string]string{"app": "vllm"}, ""))
 	unsynced := &InferencePoolView{}
@@ -300,33 +312,40 @@ func TestInferencePoolFacts_Decision(t *testing.T) {
 		existing  *aibomv1beta1.AIBOM
 		want      []scraper.InferencePoolMembership
 		wantDefer bool
+		lookup    string
 	}{
-		{"feature off", nil, scraper.CategoryInference, inline, nil, false},
-		{"not inference", usable, scraper.CategoryAgent, inline, nil, false},
+		{"feature off", nil, scraper.CategoryInference, inline, nil, false, ""},
+		{"not inference", usable, scraper.CategoryAgent, inline, nil, false, ""},
 		// Usable: recomputed, the stale "ns/old" fact is dropped.
-		{"usable recomputes", usable, scraper.CategoryInference, inline, []scraper.InferencePoolMembership{{Pool: "ns/new"}}, false},
-		{"unsynced keeps inline facts", unsynced, scraper.CategoryInference, inline, published, false},
-		{"inactive keeps inline facts", inactive, scraper.CategoryInference, inline, published, false},
-		{"confirmed removal clears inline facts", removed, scraper.CategoryInference, inline, nil, false},
-		{"confirmed removal clears unknowable external facts", removed, scraper.CategoryInference, external, nil, false},
-		{"unavailable, first document: none", unsynced, scraper.CategoryInference, nil, nil, false},
-		{"unavailable, hash proves none", unsynced, scraper.CategoryInference, externalNoPools, nil, false},
+		{"usable recomputes", usable, scraper.CategoryInference, inline, []scraper.InferencePoolMembership{{Pool: "ns/new"}}, false, known},
+		{"unsynced keeps inline facts", unsynced, scraper.CategoryInference, inline, published, false, unavail},
+		{"inactive keeps inline facts", inactive, scraper.CategoryInference, inline, published, false, unavail},
+		{"confirmed removal clears inline facts", removed, scraper.CategoryInference, inline, nil, false, known},
+		{"confirmed removal clears unknowable external facts", removed, scraper.CategoryInference, external, nil, false, known},
+		{"unavailable, first document: none", unsynced, scraper.CategoryInference, nil, nil, false, unavail},
+		{"unavailable, hash proves none", unsynced, scraper.CategoryInference, externalNoPools, nil, false, unavail},
+		{"unavailable, summary proves none", inactive, scraper.CategoryInference, summaryNoPools, nil, false, unavail},
+		{"unavailable, unavailable summary proves none", unsynced, scraper.CategoryInference, summaryUnavailableNoPools, nil, false, unavail},
 		// Not inline and not recorded by this process (e.g. after a
 		// restart): never dropped, the update waits for the view.
-		{"unsynced, unknowable: defer", unsynced, scraper.CategoryInference, external, nil, true},
-		{"inactive, unknowable: defer", inactive, scraper.CategoryInference, external, nil, true},
+		{"unsynced, unknowable: defer", unsynced, scraper.CategoryInference, external, nil, true, unavail},
+		{"inactive, unknowable: defer", inactive, scraper.CategoryInference, external, nil, true, unavail},
+		// The summary names the pools but not their Endpoint Pickers, so
+		// it cannot rebuild the facts: still deferred.
+		{"summary with pools cannot rebuild facts: defer", inactive, scraper.CategoryInference, summaryWithPools, nil, true, unavail},
+		{"pre-feature summary proves nothing: defer", unsynced, scraper.CategoryInference, preFeatureSummary, nil, true, unavail},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &WorkloadReconciler{Pools: tc.view}
 			in := inputs()
 			in.Category = tc.category
-			got, deferred, err := r.inferencePoolFacts(req, in, tc.existing)
+			got, lookup, deferred, err := r.inferencePoolFacts(req, in, tc.existing)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(got, tc.want) || deferred != tc.wantDefer {
-				t.Errorf("got %v defer=%v, want %v defer=%v", got, deferred, tc.want, tc.wantDefer)
+			if !reflect.DeepEqual(got, tc.want) || deferred != tc.wantDefer || lookup != tc.lookup {
+				t.Errorf("got %v lookup=%q defer=%v, want %v lookup=%q defer=%v", got, lookup, deferred, tc.want, tc.lookup, tc.wantDefer)
 			}
 		})
 	}
@@ -370,19 +389,19 @@ func TestInferencePoolFacts_RecordedForExternalDocuments(t *testing.T) {
 			func() { v.end() }, // view stopped; removal has not been confirmed
 		} {
 			down()
-			got, deferred, err := r.inferencePoolFacts(req, in, a)
+			got, _, deferred, err := r.inferencePoolFacts(req, in, a)
 			if err != nil || deferred || !reflect.DeepEqual(got, published) {
 				t.Fatalf("truncated=%v: got %v defer=%v err=%v, want the recorded facts", truncated, got, deferred, err)
 			}
 		}
 		// A different document on the AIBOM (another writer, or a
 		// rebuilt document this process did not record): unknown.
-		if _, deferred, _ := r.inferencePoolFacts(req, in, external("sha-2", truncated)); !deferred {
+		if _, _, deferred, _ := r.inferencePoolFacts(req, in, external("sha-2", truncated)); !deferred {
 			t.Errorf("truncated=%v: a document this process did not record must defer", truncated)
 		}
 		// Deleted AIBOM: record dropped.
 		v.forget(client.ObjectKeyFromObject(a))
-		if _, deferred, _ := r.inferencePoolFacts(req, in, a); !deferred {
+		if _, _, deferred, _ := r.inferencePoolFacts(req, in, a); !deferred {
 			t.Errorf("truncated=%v: a forgotten record must not be used", truncated)
 		}
 	}

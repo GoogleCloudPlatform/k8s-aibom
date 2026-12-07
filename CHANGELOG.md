@@ -63,6 +63,36 @@ All notable changes to k8s-aibom are documented here. The format follows
   **Note for downstream readers** (dashboards, AICR health checks):
   read `status.summary.runtimes`; `status.summary.runtime` stays
   populated for compatibility.
+- **InferencePool membership in the status summary, and `kubectl aibom
+  find --pool`** (#137, Design 007 §2 Part 2b). Two additive fields in
+  both served versions; CRDs regenerated in both charts.
+  `status.summary.inferencePools` lists the names of the InferencePools
+  whose selector matches one of the workload's declared Pod templates,
+  sorted, each once; they are the pools the document records as
+  `k8s-aibom:routing:inferencePool` properties (Part 2a, v1.7), in the
+  workload's namespace. `status.summary.inferencePoolLookup` is `known`
+  when an InferencePool list/watch had synchronized (or a removal of the
+  CRD was confirmed, so no pool exists), and an empty list then means
+  no selector matched; it is `unavailable` when the CRD is absent or not
+  Ready or the pools cannot be listed or watched, and the list then
+  keeps the membership last published, which may be stale. Both fields
+  are empty for workloads whose membership is not evaluated (only
+  inference workloads are matched). The lookup state is a status-only
+  change: it never enters the input hash, so a pool-watch outage or its
+  recovery updates the summary without rebuilding the document or
+  emitting it to sinks; a summary written by an older controller gains
+  the fields on its next reconcile the same way. After a controller
+  restart or leader change, summaries read `unavailable` until the new
+  pool list syncs. `kubectl aibom find
+  --pool NAME` matches the exact pool name within the namespace scope
+  (`-n`, or `-A`), ANDed with the other filters; a row whose lookup is
+  `unavailable`, or whose summary predates the field, is shown, not
+  excluded, and named in a stderr warning, and `--pool ns/name` is
+  rejected with a hint. The v1.7 restart limitation narrows: after a
+  controller restart with the pool view unavailable, an AIBOM whose
+  document is external or truncated is no longer left unchanged when its
+  summary records no pools; it still is when the summary lists pools,
+  since the summary does not carry their Endpoint Pickers.
 
 ### Added
 

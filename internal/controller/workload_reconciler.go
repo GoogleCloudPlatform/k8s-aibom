@@ -333,7 +333,7 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 	if existingErr == nil {
 		prior = &existing
 	}
-	pools, deferPools, err := r.inferencePoolFacts(req, inputs, prior)
+	pools, poolLookup, deferPools, err := r.inferencePoolFacts(req, inputs, prior)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("inference pool membership: %w", err)
 	}
@@ -344,10 +344,24 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		logger.V(1).Info("InferencePool view unavailable and the published pool membership of this AIBOM's external or truncated document is unknown to this process; document update deferred until the view is readable",
 			"workload_namespace", req.Workload.Namespace, "workload_kind", req.Workload.Kind.Kind, "workload_name", req.Workload.Name,
 			"pool_view", r.Pools.State().String())
+		// The summary still lists the published pools; say they can no
+		// longer be confirmed (Part 2b). A status-only write: nothing is
+		// emitted.
+		if s := existing.Status.Summary; s != nil && s.InferencePoolLookup == aibomv1beta1.InferencePoolLookupKnown {
+			s.InferencePoolLookup = aibomv1beta1.InferencePoolLookupUnavailable
+			if err := r.Status().Update(ctx, &existing); err != nil {
+				if apierrors.IsConflict(err) {
+					return ctrl.Result{Requeue: true}, nil //nolint:staticcheck // keep rate-limited requeue semantics; RequeueAfter migration is a deliberate follow-up
+				}
+				r.recordStatusPersistFailure(&existing, req, err)
+				return ctrl.Result{}, fmt.Errorf("update AIBOM status (pool lookup): %w", err)
+			}
+		}
 		return ctrl.Result{RequeueAfter: InferencePoolDeferRequeue}, nil
 	}
 	inputs.InferencePools = pools
 	req.BOMBuildOptions.InferencePools = pools
+	req.SummaryOptions.InferencePoolLookup = poolLookup
 	inputHash, err := scraper.HashBOMInputs(inputs)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("hash inputs: %w", err)
@@ -364,6 +378,11 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 			r.Pools.remember(&existing, pools)
 			r.countExtractionErrors(inputs.Errors)
 			next := r.StatusBuilder.BuildFastPathStatus(&existing.Status, req.Generation)
+			// Same facts as the document (the hashes match), so only the
+			// lookup state can differ, or a summary written before Part
+			// 2b gains the pool fields. A status-only change: nothing is
+			// emitted to sinks.
+			setSummaryInferencePools(next.Summary, pools, poolLookup)
 			recordExtractionErrors(&next, existing.Status.ConsecutiveErrors, inputs.Errors, snap.StaleThresholdReconciles)
 			// Bootstrap detection below needs a non-nil lastReconciled, regardless of its age.
 			if skipFastPathStatusTouch(&existing.Status, &next) {
@@ -516,6 +535,7 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		r.recordStatusPersistFailure(aibom, req, err)
 		return ctrl.Result{}, fmt.Errorf("update AIBOM status: %w", err)
 	}
+	r.Pools.wrote(aibom)
 	r.Pools.remember(aibom, pools)
 	metrics.SetWorkloadInfo(aibomKey.String(), aibom.Status.Summary, ownedPodNames(req.Workload.Pods))
 	if sinkFailed {

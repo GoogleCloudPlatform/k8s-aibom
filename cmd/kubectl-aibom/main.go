@@ -74,6 +74,7 @@ func run(args []string) error {
 		fImage     = fs.String("image", "", "find: substring of a container image reference")
 		fDigest    = fs.String("digest", "", "find: image sha256 (bare hex or sha256:-prefixed; a prefix matches)")
 		fSigned    = fs.String("signed", "", "find: model signature state: unsigned | claimed | verified")
+		fPool      = fs.String("pool", "", "find: exact InferencePool name; pools are namespaced, so -n or -A sets where to look")
 		kubeconfig = fs.String("kubeconfig", "", "path to the kubeconfig file")
 		kubectx    = fs.String("context", "", "kubeconfig context to use")
 	)
@@ -84,7 +85,7 @@ func run(args []string) error {
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), `Usage:
   kubectl aibom summary [-n namespace | -A]
-  kubectl aibom find [--runtime R] [--model M] [--image I] [--digest D] [--signed S] [-n namespace | -A]
+  kubectl aibom find [--runtime R] [--model M] [--image I] [--digest D] [--signed S] [--pool P] [-n namespace | -A]
   kubectl aibom view <aibom-name> [-n namespace] [--raw]
   kubectl aibom verify <aibom-name> [-n namespace]
   kubectl aibom --version
@@ -168,7 +169,7 @@ Flags:
 		used["A"] = true
 		used["all-namespaces"] = true
 	case "find":
-		for _, name := range []string{"A", "all-namespaces", "runtime", "model", "image", "digest", "signed"} {
+		for _, name := range []string{"A", "all-namespaces", "runtime", "model", "image", "digest", "signed", "pool"} {
 			used[name] = true
 		}
 	case "view":
@@ -220,7 +221,7 @@ Flags:
 		}
 		return fmt.Errorf("%s takes no positional arguments, got %q (%s)", sub, positional[0], hint)
 	}
-	f := findFilter{runtime: *fRuntime, model: *fModel, image: *fImage, digest: *fDigest, signed: *fSigned}
+	f := findFilter{runtime: *fRuntime, model: *fModel, image: *fImage, digest: *fDigest, signed: *fSigned, pool: *fPool}
 	switch sub {
 	case "find":
 		// A filter given an empty value (`--digest "$DIGEST"` with the
@@ -229,7 +230,7 @@ Flags:
 		var empty []string
 		fs.Visit(func(fl *flag.Flag) {
 			switch fl.Name {
-			case "runtime", "model", "image", "digest", "signed":
+			case "runtime", "model", "image", "digest", "signed", "pool":
 				if fl.Value.String() == "" {
 					empty = append(empty, flagName(fl.Name))
 				}
@@ -240,6 +241,11 @@ Flags:
 		}
 		if f.signed != "" && f.signed != "unsigned" && f.signed != "claimed" && f.signed != "verified" {
 			return fmt.Errorf("--signed must be one of unsigned, claimed, verified")
+		}
+		// A pool name never contains "/": `--pool ns/name` would match
+		// nothing, and silently answer "0 matches".
+		if ns, name, ok := strings.Cut(f.pool, "/"); ok {
+			return fmt.Errorf("--pool takes a pool name, not namespace/name; use -n %s --pool %s", orPlaceholder(ns, "NAMESPACE"), orPlaceholder(name, "NAME"))
 		}
 		if f.digest != "" {
 			if err := checkDigestFilter(f.digest); err != nil {
@@ -357,4 +363,13 @@ func flagName(name string) string {
 		return "-" + name
 	}
 	return "--" + name
+}
+
+// orPlaceholder returns s, or placeholder when s is empty, for a usage
+// hint built from what the user typed.
+func orPlaceholder(s, placeholder string) string {
+	if s == "" {
+		return placeholder
+	}
+	return s
 }
