@@ -98,6 +98,9 @@ type envTestOptions struct {
 	// snapshot adjusts the controller configuration before the manager
 	// starts, so the first reconciles already run with it.
 	snapshot func(*config.Snapshot)
+	// restConfig adjusts a copy of the API server config the manager
+	// (and so every reconciler and the InferencePool view) uses.
+	restConfig func(*rest.Config)
 }
 
 // startEnvTest starts an envtest API server, registers schemes, applies
@@ -212,7 +215,12 @@ func restartManager(t *testing.T, env *envTestEnv, opts envTestOptions) {
 // and records it on env.
 func startManager(t *testing.T, env *envTestEnv, opts envTestOptions) {
 	t.Helper()
-	mgr, err := ctrl.NewManager(env.cfg, ctrl.Options{
+	cfg := env.cfg
+	if opts.restConfig != nil {
+		cfg = rest.CopyConfig(env.cfg)
+		opts.restConfig(cfg)
+	}
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: env.scheme,
 		// Multiple envtests within one Go test process spin up
 		// successive managers; controller-runtime tracks controller
