@@ -1,0 +1,366 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:45774267-b405-50d1-a3ca-774a6e732b13",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-05-10T12:00:00Z",
+    "lifecycles": [
+      {
+        "phase": "operations"
+      }
+    ],
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "k8s-aibom",
+          "version": "0.1.0"
+        }
+      ]
+    },
+    "component": {
+      "bom-ref": "workload:prod-inference/Deployment/vllm-llama3",
+      "type": "application",
+      "group": "prod-inference",
+      "name": "vllm-llama3",
+      "properties": [
+        {
+          "name": "k8s-aibom:workload:kind",
+          "value": "Deployment"
+        },
+        {
+          "name": "k8s-aibom:workload:group",
+          "value": "apps"
+        },
+        {
+          "name": "k8s-aibom:workload:apiVersion",
+          "value": "v1"
+        },
+        {
+          "name": "k8s-aibom:workload:namespace",
+          "value": "prod-inference"
+        },
+        {
+          "name": "k8s-aibom:workload:name",
+          "value": "vllm-llama3"
+        },
+        {
+          "name": "k8s-aibom:workload:uid",
+          "value": "abc-123"
+        },
+        {
+          "name": "k8s-aibom:workload:category",
+          "value": "inference"
+        }
+      ]
+    },
+    "properties": [
+      {
+        "name": "k8s-aibom:confidence",
+        "value": "inferred"
+      },
+      {
+        "name": "k8s-aibom:controller:name",
+        "value": "k8s-aibom"
+      },
+      {
+        "name": "k8s-aibom:controller:version",
+        "value": "0.1.0"
+      },
+      {
+        "name": "k8s-aibom:scrape:0:scraperName",
+        "value": "inference.spec"
+      },
+      {
+        "name": "k8s-aibom:scrape:0:scraperVersion",
+        "value": "0.1.0"
+      },
+      {
+        "name": "k8s-aibom:scrape:0:method",
+        "value": "spec"
+      },
+      {
+        "name": "k8s-aibom:scrape:0:timestamp",
+        "value": "2026-05-10T12:00:00Z"
+      }
+    ]
+  },
+  "components": [
+    {
+      "bom-ref": "workload:prod-inference/Deployment/vllm-llama3/component/0/application/vllm",
+      "type": "application",
+      "name": "vllm",
+      "version": "v0.6.3",
+      "properties": [
+        {
+          "name": "k8s-aibom:confidence",
+          "value": "inferred"
+        },
+        {
+          "name": "k8s-aibom:evidence:source",
+          "value": "image_pattern"
+        },
+        {
+          "name": "k8s-aibom:evidence:locator",
+          "value": "spec.template.spec.containers[0].image (pattern: ^vllm/.*)"
+        },
+        {
+          "name": "k8s-aibom:container:name",
+          "value": "vllm"
+        },
+        {
+          "name": "k8s-aibom:image:tag",
+          "value": "v0.6.3"
+        },
+        {
+          "name": "k8s-aibom:runtime:name",
+          "value": "vllm"
+        },
+        {
+          "name": "k8s-aibom:runtime:pattern",
+          "value": "^vllm/.*"
+        }
+      ]
+    },
+    {
+      "bom-ref": "workload:prod-inference/Deployment/vllm-llama3/component/1/container/vllm/vllm-openai",
+      "type": "container",
+      "name": "vllm/vllm-openai",
+      "version": "v0.6.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
+      ],
+      "purl": "pkg:oci/vllm-openai@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef?repository_url=vllm%2Fvllm-openai&tag=v0.6.3",
+      "properties": [
+        {
+          "name": "k8s-aibom:confidence",
+          "value": "declared"
+        },
+        {
+          "name": "k8s-aibom:evidence:source",
+          "value": "pod_status"
+        },
+        {
+          "name": "k8s-aibom:evidence:locator",
+          "value": "status.containerStatuses[name=vllm].imageID"
+        },
+        {
+          "name": "k8s-aibom:container:init",
+          "value": "false"
+        },
+        {
+          "name": "k8s-aibom:container:name",
+          "value": "vllm"
+        },
+        {
+          "name": "k8s-aibom:image:reference",
+          "value": "vllm/vllm-openai:v0.6.3"
+        }
+      ]
+    },
+    {
+      "bom-ref": "workload:prod-inference/Deployment/vllm-llama3/component/2/data/llama-weights",
+      "type": "data",
+      "name": "llama-weights",
+      "properties": [
+        {
+          "name": "k8s-aibom:confidence",
+          "value": "inferred"
+        },
+        {
+          "name": "k8s-aibom:evidence:source",
+          "value": "volume_source"
+        },
+        {
+          "name": "k8s-aibom:evidence:locator",
+          "value": "spec.template.spec.containers[0].volumeMounts[0](model-store -> /models)"
+        },
+        {
+          "name": "k8s-aibom:container:name",
+          "value": "vllm"
+        },
+        {
+          "name": "k8s-aibom:volume:mountPath",
+          "value": "/models"
+        },
+        {
+          "name": "k8s-aibom:volume:name",
+          "value": "model-store"
+        },
+        {
+          "name": "k8s-aibom:volume:source",
+          "value": "persistentVolumeClaim"
+        }
+      ]
+    },
+    {
+      "bom-ref": "workload:prod-inference/Deployment/vllm-llama3/component/3/machine-learning-model/example/x",
+      "type": "machine-learning-model",
+      "name": "example/x",
+      "properties": [
+        {
+          "name": "k8s-aibom:confidence",
+          "value": "declared"
+        },
+        {
+          "name": "k8s-aibom:evidence:source",
+          "value": "container_arg"
+        },
+        {
+          "name": "k8s-aibom:evidence:locator",
+          "value": "spec.template.spec.containers[0].args[0 1](--model)"
+        },
+        {
+          "name": "k8s-aibom:evidence:confidence",
+          "value": "declared"
+        },
+        {
+          "name": "k8s-aibom:evidence:confidence:1",
+          "value": "inferred"
+        },
+        {
+          "name": "k8s-aibom:evidence:locator:1",
+          "value": "spec.template.spec.containers[0].env[0](HF_MODEL_ID)"
+        },
+        {
+          "name": "k8s-aibom:evidence:source:1",
+          "value": "env_var"
+        },
+        {
+          "name": "k8s-aibom:container:name",
+          "value": "vllm"
+        },
+        {
+          "name": "k8s-aibom:identity:argFlag",
+          "value": "--model"
+        },
+        {
+          "name": "k8s-aibom:identity:confidence",
+          "value": "claimed"
+        },
+        {
+          "name": "k8s-aibom:identity:envVarName",
+          "value": "HF_MODEL_ID"
+        },
+        {
+          "name": "k8s-aibom:security:signing:status",
+          "value": "verified"
+        },
+        {
+          "name": "k8s-aibom:security:signing:outcome",
+          "value": "verified"
+        },
+        {
+          "name": "k8s-aibom:security:signing:identity",
+          "value": "https://github.com/example/x/.github/workflows/release.yml@refs/tags/r7"
+        },
+        {
+          "name": "k8s-aibom:lineage:record",
+          "value": "433296a8ec5b7bf7d907de2a20dc034d2bf3de11b869f9854de52119e2514b41"
+        },
+        {
+          "name": "k8s-aibom:lineage:binding",
+          "value": "digest"
+        },
+        {
+          "name": "k8s-aibom:lineage:subject",
+          "value": "sha256:7c1e5a0f4b9d2e8a6f3c1b0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f"
+        },
+        {
+          "name": "k8s-aibom:lineage:relation",
+          "value": "fine_tuned_from"
+        },
+        {
+          "name": "k8s-aibom:lineage:candidate",
+          "value": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        {
+          "name": "k8s-aibom:lineage:referenceSet",
+          "value": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+        },
+        {
+          "name": "k8s-aibom:lineage:status",
+          "value": "recorded"
+        },
+        {
+          "name": "k8s-aibom:lineage:outcome",
+          "value": "inconclusive"
+        },
+        {
+          "name": "k8s-aibom:lineage:run:status",
+          "value": "cannot_analyse"
+        },
+        {
+          "name": "k8s-aibom:lineage:run:coverage",
+          "value": "0/224 tensors"
+        },
+        {
+          "name": "k8s-aibom:lineage:reason",
+          "value": "probe_unavailable"
+        },
+        {
+          "name": "k8s-aibom:lineage:reason:1",
+          "value": "calibration_missing"
+        },
+        {
+          "name": "k8s-aibom:lineage:reason:2",
+          "value": "ws1_unavailable"
+        },
+        {
+          "name": "k8s-aibom:lineage:issuer",
+          "value": "urn:example:verifier"
+        },
+        {
+          "name": "k8s-aibom:lineage:issuer:status",
+          "value": "verified"
+        },
+        {
+          "name": "k8s-aibom:lineage:policy",
+          "value": "urn:aibom:policy:lineage@1.0 sha256:8888888888888888888888888888888888888888888888888888888888888888"
+        },
+        {
+          "name": "k8s-aibom:lineage:issuedAt",
+          "value": "2026-12-05T10:00:00Z"
+        },
+        {
+          "name": "k8s-aibom:lineage:expires",
+          "value": "2027-12-05T10:00:00Z"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7c1e5a0f4b9d2e8a6f3c1b0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "attestation",
+          "url": "https://github.com/RedHatResearch/aibom-security/blob/35875bc3aff0fd9d6ebba704a5e9f5c28ff2de9a/docs/records/case-3.json",
+          "comment": "lineage decision record 433296a8ec5b7bf7d907de2a20dc034d2bf3de11b869f9854de52119e2514b41"
+        },
+        {
+          "type": "evidence",
+          "url": "https://github.com/RedHatResearch/aibom-security/blob/35875bc3aff0fd9d6ebba704a5e9f5c28ff2de9a/docs/records/run-3.json",
+          "comment": "lineage run record c4b283f95e09d6d5d4b494e0b81585fa43a9279e18ed6ccc678b56648a7bbec5 cited by the decision"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "workload:prod-inference/Deployment/vllm-llama3",
+      "dependsOn": [
+        "workload:prod-inference/Deployment/vllm-llama3/component/0/application/vllm",
+        "workload:prod-inference/Deployment/vllm-llama3/component/1/container/vllm/vllm-openai",
+        "workload:prod-inference/Deployment/vllm-llama3/component/2/data/llama-weights",
+        "workload:prod-inference/Deployment/vllm-llama3/component/3/machine-learning-model/example/x"
+      ]
+    }
+  ]
+}
