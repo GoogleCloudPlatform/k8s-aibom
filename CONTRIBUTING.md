@@ -59,7 +59,11 @@ The test suite uses `envtest` (a local API server, no cluster
 required). The end-to-end matrix in `hack/e2e-matrix.sh` runs against
 a [kind](https://kind.sigs.k8s.io/) cluster and is exercised in CI;
 you rarely need it locally unless you're changing readiness, sink, or
-verification behavior. The verifier is a nested Go module under
+verification behavior. `hack/e2e-rules.sh` runs the per-model
+recording rules and the attribution dashboard's expressions in a real
+Prometheus on a kind cluster (CI job `e2e-rules`); run it when you
+change `internal/metrics/`, the chart's ServiceMonitor or
+PrometheusRule, or `grafana/`. The verifier is a nested Go module under
 `verifier/` with its own tests (`go test ./...` from that directory).
 
 ## Testing expectations
