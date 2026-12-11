@@ -18,8 +18,10 @@ package config
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -562,6 +564,37 @@ func TestStore_RejectsNilStore(t *testing.T) {
 	after := s.Load()
 	if after != before {
 		t.Error("Store(nil) should leave the current snapshot unchanged")
+	}
+}
+
+func TestStore_WaitLoaded(t *testing.T) {
+	// NewStore's snapshot is the configuration: nothing to wait for.
+	if err := NewStore(DefaultSnapshot()).WaitLoaded(context.Background()); err != nil {
+		t.Errorf("NewStore: WaitLoaded = %v, want nil", err)
+	}
+
+	s := NewPendingStore(DefaultSnapshot())
+	if s.Load() == nil {
+		t.Fatal("a pending Store must still return the initial snapshot")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := s.WaitLoaded(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("before the first Store: WaitLoaded = %v, want DeadlineExceeded", err)
+	}
+
+	// A waiter is released only after the subscribers have run.
+	s.Subscribe(func(_, _ *Snapshot) {
+		done, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		if s.WaitLoaded(done) == nil && s.Load().SourceGeneration == 1 {
+			t.Error("WaitLoaded returned before the subscribers of the first Store finished")
+		}
+	})
+	s.Store(&Snapshot{Source: SourceConfigCR, SourceGeneration: 1})
+	s.Store(&Snapshot{Source: SourceConfigCR, SourceGeneration: 2})
+	if err := s.WaitLoaded(context.Background()); err != nil {
+		t.Errorf("after the first Store: WaitLoaded = %v, want nil", err)
 	}
 }
 

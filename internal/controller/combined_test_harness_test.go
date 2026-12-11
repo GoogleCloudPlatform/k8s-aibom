@@ -21,6 +21,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -62,6 +63,35 @@ type combinedEnv struct {
 // reconciler would otherwise race them by overwriting on missing-CR.
 func startCombinedEnvTest(t *testing.T) *combinedEnv {
 	t.Helper()
+	return startCombinedEnvTestWith(t, combinedOptions{})
+}
+
+// combinedOptions adjusts startCombinedEnvTestWith.
+type combinedOptions struct {
+	// seed creates objects that exist before the controller starts.
+	seed func(ctx context.Context, c client.Client)
+	// configLoadDelay holds back every configuration load, so a test
+	// can rely on the workload reconcilers starting first.
+	configLoadDelay time.Duration
+}
+
+// delayedLoader is a snapshotLoader whose loads take at least delay.
+type delayedLoader struct {
+	snapshotLoader
+	delay time.Duration
+}
+
+func (l delayedLoader) Load(ctx context.Context) (config.LoadResult, error) {
+	select {
+	case <-time.After(l.delay):
+	case <-ctx.Done():
+		return config.LoadResult{}, ctx.Err()
+	}
+	return l.snapshotLoader.Load(ctx)
+}
+
+func startCombinedEnvTestWith(t *testing.T, opts combinedOptions) *combinedEnv {
+	t.Helper()
 	t.Setenv("AIBOM_DISABLE_SSRF_CHECKS", "true")
 
 	scheme := runtime.NewScheme()
@@ -95,7 +125,7 @@ func startCombinedEnvTest(t *testing.T) *combinedEnv {
 
 	// Shared ConfigStore: seeded with compiled defaults; rotated by the
 	// AIBOMControllerConfigReconciler when the CR is applied.
-	configStore := config.NewStore(config.DefaultSnapshot())
+	configStore := config.NewPendingStore(config.DefaultSnapshot())
 
 	// Production-grade ClientSinkFactory so the end-to-end chain is
 	// exercised. Secret lookups land in "k8s-aibom-system"; tests that
@@ -112,7 +142,7 @@ func startCombinedEnvTest(t *testing.T) *combinedEnv {
 	configRecOut := &captureRecorder{}
 	configRec := &AIBOMControllerConfigReconciler{
 		Client:      mgr.GetClient(),
-		Loader:      loader,
+		Loader:      delayedLoader{snapshotLoader: loader, delay: opts.configLoadDelay},
 		ConfigStore: configStore,
 		Recorder:    configRecOut,
 		ControllerPod: &corev1.ObjectReference{
@@ -158,6 +188,9 @@ func startCombinedEnvTest(t *testing.T) *combinedEnv {
 	// namespace-not-found errors. Created eagerly so individual tests
 	// don't have to remember.
 	mustCreateNamespace(t, k8sClient, context.Background(), "k8s-aibom-system")
+	if opts.seed != nil {
+		opts.seed(context.Background(), k8sClient)
+	}
 
 	mgrCtx, mgrCancel := context.WithCancel(context.Background())
 	mgrErrCh := make(chan error, 1)
