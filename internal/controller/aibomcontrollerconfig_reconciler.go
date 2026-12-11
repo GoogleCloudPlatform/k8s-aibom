@@ -278,11 +278,6 @@ func (r *AIBOMControllerConfigReconciler) Reconcile(ctx context.Context, req ctr
 	// is sufficient.
 	newState := classify(result)
 
-	// Served-schema skew is orthogonal to spec validity: a pruned field
-	// loads as "unset" and the spec parses cleanly. Detect it here so
-	// both the Event and the condition see the same answer.
-	skew := r.detectSchemaSkew(ctx)
-
 	// Read the CURRENT stored snapshot to decide whether an invalid
 	// result should preserve a last-known-good. The Source field on
 	// the stored snapshot is the authoritative signal:
@@ -335,6 +330,13 @@ func (r *AIBOMControllerConfigReconciler) Reconcile(ctx context.Context, req ctr
 		})
 	}
 	r.ConfigStore.Store(toStore)
+
+	// Served-schema skew is orthogonal to spec validity: a pruned field
+	// loads as "unset" and the spec parses cleanly. Detect it here so
+	// both the Event and the condition see the same answer. After the
+	// Store: it fetches the OpenAPI schema, and on startup the workload
+	// reconcilers are waiting for the snapshot.
+	skew := r.detectSchemaSkew(ctx)
 
 	// Emit transition events BEFORE patching status: an event that
 	// fires once is more valuable than a status update that may

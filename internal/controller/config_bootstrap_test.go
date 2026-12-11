@@ -17,19 +17,27 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	aibomv1beta1 "github.com/GoogleCloudPlatform/k8s-aibom/api/v1beta1"
 	"github.com/GoogleCloudPlatform/k8s-aibom/internal/config"
+	"github.com/GoogleCloudPlatform/k8s-aibom/internal/sink"
 )
 
 // These tests are the integration-level counterparts to the
@@ -156,6 +164,110 @@ func TestIntegration_Bootstrap_ValidCR_BOMLandsInSinks(t *testing.T) {
 	}
 	if readyCond != nil && readyCond.Reason != aibomv1beta1.ReasonConfigLoaded {
 		t.Errorf("Ready Reason = %q, want %q", readyCond.Reason, aibomv1beta1.ReasonConfigLoaded)
+	}
+}
+
+// ---------- Start with workloads already running ----------
+
+// TestIntegration_Bootstrap_ExistingWorkloads_UseConfigNotDefaults
+// starts the controller in a cluster that already has its
+// AIBOMControllerConfig and workloads, as on an install with sinks in
+// the chart values, an upgrade or a pod restart. The workload and the
+// config controllers start together, so the workloads are reconciled
+// while the configuration is still loading. None of that may happen on
+// the compiled defaults, which know neither the sink nor the namespace
+// selector:
+//   - a document recorded without its sink is not sent later either,
+//     because the next reconcile finds the input hash unchanged;
+//   - a namespace only the configured selector matches looks opted out,
+//     so its AIBOMs are deleted and its other workloads skipped.
+func TestIntegration_Bootstrap_ExistingWorkloads_UseConfigNotDefaults(t *testing.T) {
+	var mu sync.Mutex
+	delivered := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		delivered[r.Header.Get(sink.WebhookHeaderWorkloadNS)+"/"+r.Header.Get(sink.WebhookHeaderWorkloadName)]++
+	}))
+	defer server.Close()
+
+	const (
+		optedIn  = "default-label" // matches the compiled default selector and the CR's
+		selected = "cr-selector"   // matches the CR's only
+	)
+	recordedKey := types.NamespacedName{Namespace: selected, Name: "apps-deployment-recorded"}
+	var recordedUID types.UID
+
+	env := startCombinedEnvTestWith(t, combinedOptions{
+		configLoadDelay: 2 * time.Second,
+		seed: func(ctx context.Context, c client.Client) {
+			for name, labels := range map[string]map[string]string{
+				optedIn:  {OptInLabel: "true", "environment": "production"},
+				selected: {"environment": "production"},
+			} {
+				mustCreate(t, c, ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}})
+			}
+			mustCreate(t, c, ctx, vllmDeployment(optedIn, "new"))
+			mustCreate(t, c, ctx, vllmDeployment(selected, "new"))
+
+			// A workload an earlier run of the controller recorded.
+			dep := vllmDeployment(selected, "recorded")
+			mustCreate(t, c, ctx, dep)
+			recorded := &aibomv1beta1.AIBOM{
+				ObjectMeta: metav1.ObjectMeta{Name: recordedKey.Name, Namespace: recordedKey.Namespace},
+				Spec: aibomv1beta1.AIBOMSpec{
+					WorkloadRef:    aibomv1beta1.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment", Name: dep.Name},
+					BOMFormat:      "CycloneDX",
+					BOMSpecVersion: "1.6",
+				},
+			}
+			if err := controllerutil.SetControllerReference(dep, recorded, c.Scheme()); err != nil {
+				t.Fatalf("set owner: %v", err)
+			}
+			mustCreate(t, c, ctx, recorded)
+			recordedUID = recorded.UID
+			now := metav1.Now()
+			recorded.Status.LastReconciled = &now
+			recorded.Status.InputHash = "from-an-earlier-run"
+			if err := c.Status().Update(ctx, recorded); err != nil {
+				t.Fatalf("seed AIBOM status: %v", err)
+			}
+
+			mustCreate(t, c, ctx, &aibomv1beta1.AIBOMControllerConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: config.DefaultConfigName},
+				Spec: aibomv1beta1.AIBOMControllerConfigSpec{
+					Discovery: aibomv1beta1.DiscoveryConfig{
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"environment": "production"}},
+					},
+					Sinks: []aibomv1beta1.SinkConfig{{
+						Name:    "archive",
+						Type:    aibomv1beta1.SinkTypeWebhook,
+						Webhook: &aibomv1beta1.WebhookSinkSpec{Endpoint: server.URL},
+					}},
+				},
+			})
+		},
+	})
+
+	for _, workload := range []string{optedIn + "/new", selected + "/new", selected + "/recorded"} {
+		t.Run(workload, func(t *testing.T) {
+			eventually(t, 15*time.Second, 200*time.Millisecond, func() error {
+				mu.Lock()
+				defer mu.Unlock()
+				if delivered[workload] == 0 {
+					return fmt.Errorf("sink has not received the document; got %v", delivered)
+				}
+				return nil
+			})
+		})
+	}
+
+	var got aibomv1beta1.AIBOM
+	if err := env.k8sClient.Get(env.mgrCtx, recordedKey, &got); err != nil {
+		t.Fatalf("get the AIBOM that existed before the start: %v", err)
+	}
+	if got.UID != recordedUID {
+		t.Errorf("the AIBOM that existed before the start was deleted and created again (UID %s, was %s)", got.UID, recordedUID)
 	}
 }
 

@@ -29,6 +29,8 @@ limitations under the License.
 package config
 
 import (
+	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -137,6 +139,11 @@ type Store struct {
 	// compiled defaults by choice is a legitimate state. Consumed by
 	// the opt-in strict readiness check (--strict-config-readiness).
 	configInvalid atomic.Bool
+
+	// loaded is closed once the first Store call has finished. nil for
+	// a Store from NewStore, which has nothing to wait for.
+	loaded     chan struct{}
+	loadedOnce sync.Once
 }
 
 // NewStore constructs a Store with the given initial Snapshot. The
@@ -152,6 +159,35 @@ func NewStore(initial *Snapshot) *Store {
 	s := &Store{}
 	s.current.Store(initial)
 	return s
+}
+
+// NewPendingStore is NewStore for a process that has not read the
+// AIBOMControllerConfig yet. Load returns initial as usual, but
+// WaitLoaded blocks until the first Store call. Until then nobody knows
+// whether initial is the configuration or only a placeholder for it: a
+// workload reconciled on compiled defaults while the CR names a sink is
+// recorded as delivered without reaching the sink, and one in a
+// namespace only the CR's selector matches loses its AIBOM.
+func NewPendingStore(initial *Snapshot) *Store {
+	s := NewStore(initial)
+	s.loaded = make(chan struct{})
+	return s
+}
+
+// WaitLoaded blocks until the configuration has been read once: a valid
+// CR, an invalid one (defaults in effect) or none at all each count. It
+// returns at once for a Store from NewStore, and an error when ctx ends
+// first.
+func (s *Store) WaitLoaded(ctx context.Context) error {
+	if s.loaded == nil {
+		return nil
+	}
+	select {
+	case <-s.loaded:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("AIBOMControllerConfig not loaded yet: %w", ctx.Err())
+	}
 }
 
 // Load returns the current snapshot. Lock-free; safe for concurrent
@@ -187,6 +223,11 @@ func (s *Store) Store(snap *Snapshot) {
 	s.subMu.Unlock()
 	for _, fn := range subs {
 		fn(prev, snap)
+	}
+	// After the subscribers, so whoever waited sees their state (the
+	// tracked kinds, the log level) updated too.
+	if s.loaded != nil {
+		s.loadedOnce.Do(func() { close(s.loaded) })
 	}
 }
 

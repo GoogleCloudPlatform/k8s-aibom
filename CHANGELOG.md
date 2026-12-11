@@ -241,6 +241,22 @@ All notable changes to k8s-aibom are documented here. The format follows
   `spec.predictor.model.storageUri: not a string (int64); skipped`) and
   the rest of the CR is still read.
 
+- **Workloads are no longer reconciled before the configuration is
+  loaded.** The workload controllers start together with the one that
+  reads `AIBOMControllerConfig`, so at every controller start the
+  workloads already in the cluster were reconciled on the compiled
+  defaults, which have no sink, the default namespace selector and the
+  built-in runtime patterns. With a sink configured, a new or changed
+  workload was recorded as `Synced=True` / `CRDStatusOnly` and, its
+  input hash being unchanged from then on, never sent to the sink. With
+  a custom `namespaceSelector`, workloads were skipped until their next
+  event and existing AIBOMs could be deleted and created again. Workload
+  reconciles now wait until the configuration has been read once (an
+  absent or invalid CR counts; both run on the defaults as before).
+  Documents an earlier version recorded without the sink are not sent
+  by the upgrade; deleting such an AIBOM makes the controller create and
+  send it again.
+
 ## [1.7.0] - 2026-11-24
 
 ### Document shape (one transition, v1.7.0)
