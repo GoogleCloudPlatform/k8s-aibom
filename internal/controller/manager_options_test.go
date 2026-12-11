@@ -17,26 +17,12 @@ limitations under the License.
 package controller
 
 import (
-	"testing"
-
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 )
 
-// The priority queue stays off while go.mod is on controller-runtime
-// v0.24 (#417). Delete this test with the override on the v0.25 bump.
-func TestManagerControllerOptions_PriorityQueueOff(t *testing.T) {
-	o := ManagerControllerOptions()
-	if o.UsePriorityQueue == nil || *o.UsePriorityQueue {
-		t.Fatalf("UsePriorityQueue = %v, want an explicit false (#417)", o.UsePriorityQueue)
-	}
-}
-
-// testControllerOptions is ManagerControllerOptions plus what test
-// managers need: several managers per process register the same
-// controller names.
+// testControllerOptions is what test managers need: several managers per
+// process register the same controller names.
 func testControllerOptions() config.Controller {
-	o := ManagerControllerOptions()
-	o.SkipNameValidation = ptr.To(true)
-	return o
+	return config.Controller{SkipNameValidation: ptr.To(true)}
 }
