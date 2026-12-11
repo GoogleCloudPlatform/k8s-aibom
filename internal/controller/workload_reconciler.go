@@ -100,8 +100,10 @@ type WorkloadReconciler struct {
 	// view's fan-out on recovery made that race easy to hit. The map is
 	// consulted after the status hash, only ever prevents a repeat of a
 	// document this process already emitted, is cleared when a sink
-	// fails (so the retry contract holds) or the AIBOM is deleted, and is
-	// empty after a restart, so the status stays the durable record.
+	// fails (so the retry contract holds), when the document is
+	// truncated (so it is delivered once the configuration allows) or
+	// when the AIBOM is deleted, and is empty after a restart, so the
+	// status stays the durable record.
 	// A pointer, created on first use, because tests and cmd/manager
 	// build reconcilers as struct literals and copy them.
 	emitted *emittedHashes
@@ -353,8 +355,11 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		return ctrl.Result{}, fmt.Errorf("hash inputs: %w", err)
 	}
 	if existingErr == nil {
-		// Dedup fast path: input hash matches the previously-emitted BOM's hash.
-		if existing.Status.InputHash != "" && existing.Status.InputHash == inputHash {
+		// Dedup fast path: input hash matches the previously-emitted BOM's
+		// hash, and the document is not a truncated one the current
+		// configuration could now deliver.
+		if existing.Status.InputHash != "" && existing.Status.InputHash == inputHash &&
+			!truncatedDocumentDeliverable(existing.Status.BOMDocument, snap) {
 			logger.V(1).Info("BOM inputs unchanged since last reconcile, skipping emit",
 				"workload_namespace", req.Workload.Namespace,
 				"workload_name", req.Workload.Name,
@@ -518,7 +523,10 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 	}
 	r.Pools.remember(aibom, pools)
 	metrics.SetWorkloadInfo(aibomKey.String(), aibom.Status.Summary, ownedPodNames(req.Workload.Pods))
-	if sinkFailed {
+	if sinkFailed || (aibom.Status.BOMDocument != nil && aibom.Status.BOMDocument.Truncated) {
+		// A truncated document was delivered nowhere: a later reconcile
+		// under a configuration that can deliver it must not be taken
+		// for a stale cache (see truncatedDocumentDeliverable).
 		r.emittedStore().forget(aibomKey)
 	} else {
 		r.emittedStore().record(aibomKey, inputHash)
@@ -531,6 +539,26 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		return ctrl.Result{RequeueAfter: SinkRetryRequeueAfter}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// truncatedDocumentDeliverable reports whether ref is a truncated
+// document, one delivered nowhere, that the configuration in snap would
+// deliver: it fits under the inline threshold, or an external sink is
+// configured. The input hash covers what the document says, not where
+// it goes, so without this check the dedup fast path keeps such a
+// document truncated after the operator adds the sink its truncation
+// reason asks for, or raises the threshold, until the workload's inputs
+// next change. A document truncated while a sink was failing never
+// reaches the fast path: its input hash is not persisted.
+func truncatedDocumentDeliverable(ref *aibomv1beta1.BOMDocumentRef, snap *config.Snapshot) bool {
+	if ref == nil || !ref.Truncated || snap == nil {
+		return false
+	}
+	threshold := snap.InlineThreshold
+	if threshold <= 0 {
+		threshold = DefaultInlineThresholdBytes // as BuildStatus does
+	}
+	return ref.Size <= threshold || len(snap.ExternalSinks) > 0
 }
 
 // emittedBefore reports whether this process already emitted a document
