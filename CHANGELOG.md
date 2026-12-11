@@ -241,6 +241,20 @@ All notable changes to k8s-aibom are documented here. The format follows
   `spec.predictor.model.storageUri: not a string (int64); skipped`) and
   the rest of the CR is still read.
 
+### Security
+
+- **Built with Go 1.26.12 and `golang.org/x/net` v0.64.0.** Go 1.26.12
+  fixes several `net/http` and `mime/multipart` issues (GO-2026-7052,
+  GO-2026-7051, GO-2026-7049, GO-2026-7039, GO-2026-7037), and
+  `govulncheck` reported call paths to them from the webhook and GCS
+  sinks and from `kubectl aibom`. They are resource-exhaustion and
+  proxy connection-reuse issues in HTTP handling; the controller makes
+  outbound requests only to the API server, to sinks the operator
+  configures and to Sigstore services when verification is enabled. Both
+  modules (`.` and `./verifier`) move to the `go 1.26.12` directive;
+  `golang.org/x/crypto`, `x/sys`, `x/text`, `x/term`, `x/sync` and
+  `x/mod` move with `x/net`. `govulncheck` is clean on both modules.
+
 ## [1.7.0] - 2026-11-24
 
 ### Document shape (one transition, v1.7.0)
