@@ -27,7 +27,7 @@ conversion webhook for nvidia.com/v1alpha1, Kind=DynamoGraphDeployment failed:
 Post "https://…/convert": dial tcp …: connection refused
 ```
 
-## What happens today (measured, envtest, 2026-10-02)
+## What happens today (measured, envtest, 2026-10-02, controller-runtime v0.24.0)
 
 Three experiments against a Dynamo CRD with `v1alpha1` storage,
 `v1beta1` served, and the conversion webhook pointed at a closed port,
@@ -40,8 +40,8 @@ opted-in namespace (`internal/controller/dynamo_conversion_envtest_test.go`):
 | Webhook down **at startup** | **exits after CacheSyncTimeout** (2 min default) | **no AIBOM, ever** | none | log line blaming `*v1.Deployment` / `*v1.Pod` |
 | Webhook dies **after startup** | up | keeps working | existing survive; **new ones silently get nothing** | **zero events, no condition** |
 
-Mechanism (controller-runtime v0.24,
-`pkg/internal/source/kind.go:105`): every watch source waits for the
+Mechanism (controller-runtime v0.25.3,
+`pkg/internal/source/kind.go:121`): every watch source waits for the
 **whole shared cache** to sync. One informer that can never list —
 the Dynamo one — makes every controller's cache-sync wait time out,
 and each controller reports its *own* kind in the error. In
@@ -311,7 +311,7 @@ removed owner re-root through `ownerUnresolved` (Design 005).
 
 ### A4. Existing dynamic RESTMapper and `WatchStarted`
 
-The pinned controller-runtime v0.24.0 default mapper
+The pinned controller-runtime v0.25.3 default mapper
 (`apiutil.NewDynamicRESTMapper`) already handles late-installed
 kinds. `RESTMapping`, `KindFor`, `ResourceFor` and related
 operations call `addKnownGroupAndReload` on NoMatch, which
