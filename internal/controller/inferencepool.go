@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	cdx "github.com/CycloneDX/cyclonedx-go"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -156,6 +157,11 @@ type InferencePoolView struct {
 	published struct {
 		sync.Mutex
 		m map[types.NamespacedName]publishedMembership
+		// latest is the SHA-256 of the last document this process wrote
+		// for each AIBOM on the full path, inline or not. An AIBOM read
+		// from the informer cache that carries a different document is
+		// behind this process's own write.
+		latest map[types.NamespacedName]string
 	}
 }
 
@@ -310,8 +316,15 @@ func (v *InferencePoolView) run(ctx context.Context, recheck func()) {
 
 func (v *InferencePoolView) begin() {
 	v.mu.Lock()
+	wasRemoved := v.stateLocked() == PoolViewRemoved
 	v.running, v.listed, v.failing, v.removed, v.pools = true, false, false, false, nil
 	v.mu.Unlock()
+	if wasRemoved {
+		// The CRD is back: summaries recorded "known" (no pools) from the
+		// confirmed removal. Until the new list syncs, reconciles record
+		// "unavailable" instead (status only; Part 2b).
+		v.request("")
+	}
 }
 
 // end leaves the view inactive. Nothing is removed from documents:
@@ -343,10 +356,17 @@ func (v *InferencePoolView) failed(err error, recheck func()) {
 	}
 	v.mu.Lock()
 	first := !v.failing
+	wasUsable := v.stateLocked() == PoolViewUsable
 	v.failing = true
 	v.mu.Unlock()
 	if first {
 		ctrl.Log.WithName("inferencepool-view").Info("InferencePool list/watch failed; pool membership is not updated until it recovers", "err", err.Error())
+	}
+	if wasUsable {
+		// Once per outage: reconciles record the "unavailable" lookup
+		// state in status.summary (Part 2b). Their inputs are unchanged,
+		// so this is a status-only update; no document is emitted.
+		v.request("")
 	}
 }
 
@@ -614,16 +634,50 @@ func (v *InferencePoolView) remember(a *aibomv1beta1.AIBOM, facts []scraper.Infe
 	}
 	key, sha := client.ObjectKeyFromObject(a), documentSHA(a)
 	ref := a.Status.BOMDocument
-	if sha == "" || ref != nil && ref.Inline != nil && len(ref.Inline.Data) > 0 {
-		v.forget(key)
-		return
-	}
 	v.published.Lock()
 	defer v.published.Unlock()
+	if sha == "" || ref != nil && ref.Inline != nil && len(ref.Inline.Data) > 0 {
+		// Only the membership record; the write record (see wrote)
+		// covers inline documents too.
+		delete(v.published.m, key)
+		return
+	}
 	if v.published.m == nil {
 		v.published.m = map[types.NamespacedName]publishedMembership{}
 	}
 	v.published.m[key] = publishedMembership{sha: sha, facts: append([]scraper.InferencePoolMembership(nil), facts...)}
+}
+
+// wrote records the document a full-path status write just stored for
+// the AIBOM (see behind).
+func (v *InferencePoolView) wrote(a *aibomv1beta1.AIBOM) {
+	if v == nil {
+		return
+	}
+	key, sha := client.ObjectKeyFromObject(a), documentSHA(a)
+	v.published.Lock()
+	defer v.published.Unlock()
+	if sha == "" {
+		delete(v.published.latest, key)
+		return
+	}
+	if v.published.latest == nil {
+		v.published.latest = map[types.NamespacedName]string{}
+	}
+	v.published.latest[key] = sha
+}
+
+// behind reports whether a carries a different document than the last
+// one this process wrote for it: a is a stale copy from the informer
+// cache, so its summary does not describe the published document.
+func (v *InferencePoolView) behind(a *aibomv1beta1.AIBOM) bool {
+	if v == nil {
+		return false
+	}
+	v.published.Lock()
+	defer v.published.Unlock()
+	sha, ok := v.published.latest[client.ObjectKeyFromObject(a)]
+	return ok && sha != documentSHA(a)
 }
 
 // recall returns the membership recorded for the document with the
@@ -648,6 +702,7 @@ func (v *InferencePoolView) forget(key types.NamespacedName) {
 	}
 	v.published.Lock()
 	delete(v.published.m, key)
+	delete(v.published.latest, key)
 	v.published.Unlock()
 }
 
@@ -673,39 +728,56 @@ func documentSHA(a *aibomv1beta1.AIBOM) string {
 // list/watch not synced or failing) no new facts are created and the
 // published ones are kept exactly. They are taken from, in order: the
 // inline document; this process's record of the document the AIBOM
-// carries (external or truncated documents); or the stored input hash,
+// carries (external or truncated documents); a summary that records a
+// lookup state and no pools, unless this process has since written a
+// different document; or the stored input hash,
 // when it equals the hash without pool facts (none were published).
 // When none of these determines them, which needs a document that is
 // not inline and was not written or confirmed by this process, the
 // update is deferred rather than risk removing published facts; it
 // proceeds once the view is readable again.
-func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, inputs *scraper.BOMInputs, existing *aibomv1beta1.AIBOM) (facts []scraper.InferencePoolMembership, deferred bool, err error) {
+//
+// lookup is the summary's InferencePoolLookup state for these facts
+// (Part 2b): "known" when they were established from a usable view or a
+// confirmed CRD removal, "unavailable" when they are kept from the
+// published document, and empty when membership is not evaluated (not an
+// inference workload, or no pool view is wired).
+func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, inputs *scraper.BOMInputs, existing *aibomv1beta1.AIBOM) (facts []scraper.InferencePoolMembership, lookup string, deferred bool, err error) {
 	if r.Pools == nil || inputs.Category != scraper.CategoryInference {
-		return nil, false, nil
+		return nil, "", false, nil
 	}
 	facts, st := r.Pools.Lookup(req.Workload.Namespace, scraper.PodTemplateLabels(req.Workload.Object))
 	if st == PoolViewUsable || st == PoolViewRemoved {
-		return facts, false, nil
+		return facts, aibomv1beta1.InferencePoolLookupKnown, false, nil
 	}
+	const unavailable = aibomv1beta1.InferencePoolLookupUnavailable
 	if existing == nil {
-		return nil, false, nil
+		return nil, unavailable, false, nil
 	}
 	if prev, ok := publishedInferencePools(existing); ok {
-		return prev, false, nil
+		return prev, unavailable, false, nil
 	}
 	if prev, ok := r.Pools.recall(client.ObjectKeyFromObject(existing), documentSHA(existing)); ok {
-		return prev, false, nil
+		return prev, unavailable, false, nil
+	}
+	// A summary that carries a lookup state lists exactly the pools of
+	// the document written with it, inline or not; an empty list proves
+	// that document has no pool facts, across controller restarts. It is
+	// not trusted from a cached copy older than this process's last
+	// write: that summary may describe a document already replaced.
+	if s := existing.Status.Summary; s != nil && s.InferencePoolLookup != "" && len(s.InferencePools) == 0 && !r.Pools.behind(existing) {
+		return nil, unavailable, false, nil
 	}
 	without := *inputs
 	without.InferencePools = nil
 	h, err := scraper.HashBOMInputs(&without)
 	if err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	if existing.Status.InputHash != "" && existing.Status.InputHash == h {
-		return nil, false, nil
+		return nil, unavailable, false, nil
 	}
-	return nil, true, nil
+	return nil, unavailable, true, nil
 }
 
 // publishedInferencePools reads the routing facts of the AIBOM's
@@ -719,18 +791,24 @@ func publishedInferencePools(a *aibomv1beta1.AIBOM) ([]scraper.InferencePoolMemb
 	var doc struct {
 		Metadata struct {
 			Component struct {
-				Properties []struct {
-					Name  string `json:"name"`
-					Value string `json:"value"`
-				} `json:"properties"`
+				Properties []cdx.Property `json:"properties"`
 			} `json:"component"`
 		} `json:"metadata"`
 	}
 	if err := json.Unmarshal(ref.Inline.Data, &doc); err != nil {
 		return nil, false
 	}
+	return inferencePoolProperties(doc.Metadata.Component.Properties), true
+}
+
+// inferencePoolProperties reads the routing facts (k8s-aibom:routing:
+// inferencePool:<i> and :<i>:endpointPicker) from a document's root
+// component properties, in index order. Entries without a numeric index
+// or a pool value are ignored. It is the one reader of these properties,
+// for both the preserved facts and the summary's pool names.
+func inferencePoolProperties(props []cdx.Property) []scraper.InferencePoolMembership {
 	byIndex := map[int]*scraper.InferencePoolMembership{}
-	for _, p := range doc.Metadata.Component.Properties {
+	for _, p := range props {
 		rest, found := strings.CutPrefix(p.Name, bom.RoutingInferencePoolPrefix)
 		if !found {
 			continue
@@ -765,5 +843,5 @@ func publishedInferencePools(a *aibomv1beta1.AIBOM) ([]scraper.InferencePoolMemb
 			out = append(out, *byIndex[i])
 		}
 	}
-	return out, true
+	return out
 }

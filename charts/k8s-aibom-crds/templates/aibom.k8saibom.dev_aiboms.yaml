@@ -368,6 +368,36 @@ spec:
                       "declared", "inferred", "unresolved" — see
                       docs/scraper-heuristics.md for the aggregation rule.
                     type: string
+                  inferencePoolLookup:
+                    description: |-
+                      InferencePoolLookup is whether the controller could establish the
+                      workload's InferencePool membership when it last reconciled it.
+                      "known": an InferencePool list/watch had synchronized, or a removal
+                      of the InferencePool CRD was confirmed (no pool exists); an empty
+                      InferencePools then means no selector matched. "unavailable": the
+                      CRD is absent or not Ready, or the pools could not be listed or
+                      watched; no new membership is added, and InferencePools keeps the
+                      membership last published, which may be stale. Empty for workloads
+                      whose membership is not evaluated (only inference workloads are
+                      matched) and in summaries written before this field existed.
+                    enum:
+                    - known
+                    - unavailable
+                    type: string
+                  inferencePools:
+                    description: |-
+                      InferencePools lists the names of the Gateway API Inference
+                      Extension InferencePools (inference.networking.k8s.io/v1) whose
+                      spec.selector.matchLabels all match one of the workload's declared
+                      Pod templates (Design 007 §2), sorted, each once. Every pool is in
+                      the workload's namespace, workload.namespace. The list is the
+                      membership the BOM document records as
+                      k8s-aibom:routing:inferencePool properties. A match is a configured
+                      selector match only: it attributes no pod, model, digest or traffic
+                      to the workload. Read it together with InferencePoolLookup.
+                    items:
+                      type: string
+                    type: array
                   models:
                     description: |-
                       Models is the set of declared/inferred model identities, one entry
@@ -842,6 +872,36 @@ spec:
                       "declared", "inferred", "unresolved" — see
                       docs/scraper-heuristics.md for the aggregation rule.
                     type: string
+                  inferencePoolLookup:
+                    description: |-
+                      InferencePoolLookup is whether the controller could establish the
+                      workload's InferencePool membership when it last reconciled it.
+                      "known": an InferencePool list/watch had synchronized, or a removal
+                      of the InferencePool CRD was confirmed (no pool exists); an empty
+                      InferencePools then means no selector matched. "unavailable": the
+                      CRD is absent or not Ready, or the pools could not be listed or
+                      watched; no new membership is added, and InferencePools keeps the
+                      membership last published, which may be stale. Empty for workloads
+                      whose membership is not evaluated (only inference workloads are
+                      matched) and in summaries written before this field existed.
+                    enum:
+                    - known
+                    - unavailable
+                    type: string
+                  inferencePools:
+                    description: |-
+                      InferencePools lists the names of the Gateway API Inference
+                      Extension InferencePools (inference.networking.k8s.io/v1) whose
+                      spec.selector.matchLabels all match one of the workload's declared
+                      Pod templates (Design 007 §2), sorted, each once. Every pool is in
+                      the workload's namespace, workload.namespace. The list is the
+                      membership the BOM document records as
+                      k8s-aibom:routing:inferencePool properties. A match is a configured
+                      selector match only: it attributes no pod, model, digest or traffic
+                      to the workload. Read it together with InferencePoolLookup.
+                    items:
+                      type: string
+                    type: array
                   models:
                     description: |-
                       Models is the set of declared/inferred model identities, one entry

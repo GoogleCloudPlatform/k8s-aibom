@@ -35,6 +35,7 @@ package controller
 import (
 	"slices"
 	"strconv"
+	"strings"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
 
@@ -61,6 +62,9 @@ func buildSummary(doc *bom.Document, opts SummaryOptions) *aibomv1beta1.AIBOMSum
 			Category:   opts.WorkloadCategory,
 		},
 		Confidence: readMetadataProperty(doc.CDX, bom.PropConfidence),
+		// The pools the document records (Design 007 §2, Part 2b).
+		InferencePools:      documentInferencePools(doc.CDX),
+		InferencePoolLookup: opts.InferencePoolLookup,
 	}
 	if doc.CDX.Components == nil {
 		return summary
@@ -113,6 +117,64 @@ func buildSummary(doc *bom.Document, opts SummaryOptions) *aibomv1beta1.AIBOMSum
 	return summary
 }
 
+// documentInferencePools returns the names of the InferencePools the
+// document records on its root component (k8s-aibom:routing:
+// inferencePool:<i> = <namespace>/<name>), sorted, each once. The
+// summary lists exactly the document's membership, so the two never
+// disagree.
+func documentInferencePools(b *cdx.BOM) []string {
+	if b == nil || b.Metadata == nil || b.Metadata.Component == nil || b.Metadata.Component.Properties == nil {
+		return nil
+	}
+	return inferencePoolNames(inferencePoolProperties(*b.Metadata.Component.Properties))
+}
+
+// inferencePoolNames returns the names of the given memberships, sorted,
+// each once: the summary's InferencePools for these facts.
+func inferencePoolNames(facts []scraper.InferencePoolMembership) []string {
+	names := make([]string, 0, len(facts))
+	for _, m := range facts {
+		names = append(names, poolNameOf(m.Pool))
+	}
+	return sortedUnique(names)
+}
+
+// poolNameOf is the name part of "<namespace>/<name>". The pool is
+// always in the workload's namespace, which the summary already carries.
+func poolNameOf(pool string) string {
+	if _, name, ok := strings.Cut(pool, "/"); ok {
+		return name
+	}
+	return pool
+}
+
+func sortedUnique(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	slices.Sort(items)
+	return slices.Compact(items)
+}
+
+// setSummaryInferencePools records membership facts and their lookup
+// state on a summary that already describes the document carrying them
+// (the unchanged-input fast path, where the document is not rebuilt).
+func setSummaryInferencePools(s *aibomv1beta1.AIBOMSummary, facts []scraper.InferencePoolMembership, lookup string) {
+	if s == nil {
+		return
+	}
+	s.InferencePools = inferencePoolNames(facts)
+	s.InferencePoolLookup = lookup
+}
+
+// summaryInferencePoolsEqual compares the summaries' pool fields.
+func summaryInferencePoolsEqual(a, b *aibomv1beta1.AIBOMSummary) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.InferencePoolLookup == b.InferencePoolLookup && slices.Equal(a.InferencePools, b.InferencePools)
+}
+
 // modelSummarySource returns the evidence source a model's summary entry
 // reports. A model named by several sources is one component (#362) whose
 // confidence is the highest tier among them; its summary Source is the
@@ -149,6 +211,10 @@ type SummaryOptions struct {
 	WorkloadName       string
 	WorkloadNamespace  string
 	WorkloadCategory   string
+	// InferencePoolLookup is the summary's InferencePoolLookup state
+	// (Design 007 §2, Part 2b): "known", "unavailable", or empty when the
+	// workload's pool membership is not evaluated.
+	InferencePoolLookup string
 }
 
 // readMetadataProperty returns the value of a top-level metadata property
