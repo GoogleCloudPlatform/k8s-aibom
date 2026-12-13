@@ -19,6 +19,8 @@
 #   gate.sh <document.cdx.json> <model-name> [now, RFC 3339]
 #
 # Prints pass, fail or hold with the reason, and exits 0, 1 or 2.
+# A document that states one of the facts below twice with different values
+# is held before anything else is read.
 # It reads properties and the component hash only. It does not check the
 # record's schema, id or signature again: the controller that wrote the
 # document did, and says what it found in lineage:issuer:status.
@@ -30,6 +32,19 @@ read_prop() {
     '[.components[] | select(.type=="machine-learning-model" and .name==$m) | .properties[]? | select(.name==$p) | .value] | first // ""' "$doc"
 }
 hold() { echo "hold: $1"; exit 2; }
+
+# 0. Is the document unambiguous? A property list is ordered but nothing
+# makes a name unique in it, so a second entry with another value would
+# contradict the first. The gate does not pick one: it holds. The same goes
+# for two model components with the name, or two SHA-256 hashes.
+count=$(jq -r --arg m "$model" '[.components[] | select(.type=="machine-learning-model" and .name==$m)] | length' "$doc")
+[ "$count" -le 1 ] || hold "$count model components are named $model"
+conflict=$(jq -r --arg m "$model" \
+  '[.components[] | select(.type=="machine-learning-model" and .name==$m)
+    | ((.properties // []) | map(select(.name | test("^k8s-aibom:(lineage|security:signing):")))),
+      ((.hashes // []) | map(select(.alg=="SHA-256") | {name: "SHA-256 hash", value: .content}))
+    | group_by(.name)[] | select((map(.value) | unique | length) > 1) | .[0].name] | join(", ")' "$doc")
+[ -z "$conflict" ] || hold "conflicting values for $conflict"
 
 record=$(read_prop k8s-aibom:lineage:record)
 [ -n "$record" ] || hold "no lineage record for $model"
