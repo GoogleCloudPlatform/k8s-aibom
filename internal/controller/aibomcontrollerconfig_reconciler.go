@@ -180,6 +180,10 @@ type AIBOMControllerConfigReconciler struct {
 	// internal/config package.
 	Loader snapshotLoader
 
+	// unreadLogged records that the failing first load was logged.
+	// Serialized like lastObserved.
+	unreadLogged bool
+
 	// ConfigStore is the atomic pointer hosting the live Snapshot.
 	// Read by every WorkloadReconciler on every reconcile.
 	ConfigStore *config.Store
@@ -268,6 +272,10 @@ func (r *AIBOMControllerConfigReconciler) Reconcile(ctx context.Context, req ctr
 		// controller-runtime will retry. lastObserved stays as-is so
 		// the eventual successful reconcile emits the correct
 		// transition event.
+		if !r.ConfigStore.Loaded() && !r.unreadLogged {
+			r.unreadLogged = true
+			logger.Error(err, "AIBOMControllerConfig has not been read yet; no workload is reconciled until it is")
+		}
 		return ctrl.Result{}, fmt.Errorf("load AIBOMControllerConfig: %w", err)
 	}
 
@@ -277,11 +285,6 @@ func (r *AIBOMControllerConfigReconciler) Reconcile(ctx context.Context, req ctr
 	// not" boolean directly, but the error count + Source combination
 	// is sufficient.
 	newState := classify(result)
-
-	// Served-schema skew is orthogonal to spec validity: a pruned field
-	// loads as "unset" and the spec parses cleanly. Detect it here so
-	// both the Event and the condition see the same answer.
-	skew := r.detectSchemaSkew(ctx)
 
 	// Read the CURRENT stored snapshot to decide whether an invalid
 	// result should preserve a last-known-good. The Source field on
@@ -335,6 +338,13 @@ func (r *AIBOMControllerConfigReconciler) Reconcile(ctx context.Context, req ctr
 		})
 	}
 	r.ConfigStore.Store(toStore)
+
+	// Served-schema skew is orthogonal to spec validity: a pruned field
+	// loads as "unset" and the spec parses cleanly. Detect it here so
+	// both the Event and the condition see the same answer. After the
+	// Store: it fetches the OpenAPI schema, and on startup the workload
+	// reconcilers are waiting for the snapshot.
+	skew := r.detectSchemaSkew(ctx)
 
 	// Emit transition events BEFORE patching status: an event that
 	// fires once is more valuable than a status update that may
