@@ -271,6 +271,43 @@ func TestIntegration_Bootstrap_ExistingWorkloads_UseConfigNotDefaults(t *testing
 	}
 }
 
+// ---------- Start with an unreadable configuration ----------
+
+// TestIntegration_Bootstrap_UnreadableConfig_RecordsNothingUntilRead
+// keeps the first load failing for longer than a workload reconcile
+// waits for it, then lets it succeed.
+func TestIntegration_Bootstrap_UnreadableConfig_RecordsNothingUntilRead(t *testing.T) {
+	oldWait, oldRequeue := ConfigLoadWait, ConfigLoadRequeueAfter
+	ConfigLoadWait, ConfigLoadRequeueAfter = 200*time.Millisecond, 500*time.Millisecond
+	// Registered before the manager's cleanup, so it runs after it.
+	t.Cleanup(func() { ConfigLoadWait, ConfigLoadRequeueAfter = oldWait, oldRequeue })
+
+	var unreadable atomic.Bool
+	unreadable.Store(true)
+	const ns = "unread-config"
+	env := startCombinedEnvTestWith(t, combinedOptions{
+		configUnreadable: &unreadable,
+		seed: func(ctx context.Context, c client.Client) {
+			mustCreate(t, c, ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+				Name: ns, Labels: map[string]string{OptInLabel: "true"},
+			}})
+			mustCreate(t, c, ctx, vllmDeployment(ns, "waiting"))
+		},
+	})
+
+	key := types.NamespacedName{Namespace: ns, Name: "apps-deployment-waiting"}
+	var got aibomv1beta1.AIBOM
+	time.Sleep(2 * time.Second)
+	if err := env.k8sClient.Get(env.mgrCtx, key, &got); !apierrors.IsNotFound(err) {
+		t.Fatalf("Get AIBOM with the configuration unread = %v, want NotFound", err)
+	}
+
+	unreadable.Store(false)
+	eventually(t, 30*time.Second, 200*time.Millisecond, func() error {
+		return env.k8sClient.Get(env.mgrCtx, key, &got)
+	})
+}
+
 // ---------- Fresh start: invalid CR ----------
 
 // TestIntegration_Bootstrap_InvalidCR_ReadyFalse locks the

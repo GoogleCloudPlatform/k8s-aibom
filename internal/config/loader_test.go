@@ -582,6 +582,9 @@ func TestStore_WaitLoaded(t *testing.T) {
 	if err := s.WaitLoaded(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("before the first Store: WaitLoaded = %v, want DeadlineExceeded", err)
 	}
+	if s.Loaded() {
+		t.Error("before the first Store: Loaded = true")
+	}
 
 	// A waiter is released only after the subscribers have run.
 	s.Subscribe(func(_, _ *Snapshot) {
@@ -595,6 +598,9 @@ func TestStore_WaitLoaded(t *testing.T) {
 	s.Store(&Snapshot{Source: SourceConfigCR, SourceGeneration: 2})
 	if err := s.WaitLoaded(context.Background()); err != nil {
 		t.Errorf("after the first Store: WaitLoaded = %v, want nil", err)
+	}
+	if !s.Loaded() {
+		t.Error("after the first Store: Loaded = false")
 	}
 }
 

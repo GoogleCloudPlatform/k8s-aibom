@@ -190,6 +190,19 @@ func (s *Store) WaitLoaded(ctx context.Context) error {
 	}
 }
 
+// Loaded reports whether WaitLoaded would return at once.
+func (s *Store) Loaded() bool {
+	if s.loaded == nil {
+		return true
+	}
+	select {
+	case <-s.loaded:
+		return true
+	default:
+		return false
+	}
+}
+
 // Load returns the current snapshot. Lock-free; safe for concurrent
 // use. The returned pointer is stable; the snapshot fields MUST NOT
 // be mutated by the caller.

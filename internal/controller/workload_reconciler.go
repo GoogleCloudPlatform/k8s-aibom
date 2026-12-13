@@ -216,8 +216,12 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 	// The workload controllers start together with the config
 	// controller, so on startup the Store may still hold compiled
 	// defaults. Nothing may be emitted, recorded or deleted on those.
-	if err := r.ConfigStore.WaitLoaded(ctx); err != nil {
-		return ctrl.Result{}, err
+	// A config that cannot be read is one fault, reported by the config
+	// reconciler, so the workload comes back later without an error.
+	waitCtx, waitCancel := context.WithTimeout(ctx, ConfigLoadWait)
+	defer waitCancel()
+	if err := r.ConfigStore.WaitLoaded(waitCtx); err != nil {
+		return ctrl.Result{RequeueAfter: ConfigLoadRequeueAfter}, nil
 	}
 
 	// Load-once: every config-driven decision in this reconcile uses

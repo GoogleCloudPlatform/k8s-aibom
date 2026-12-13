@@ -254,6 +254,9 @@ All notable changes to k8s-aibom are documented here. The format follows
   event and existing AIBOMs could be deleted and created again. Workload
   reconciles now wait until the configuration has been read once (an
   absent or invalid CR counts; both run on the defaults as before).
+  Until then nothing is recorded: if no AIBOMs appear after a start,
+  look in the controller log for "AIBOMControllerConfig has not been
+  read yet", which carries the reason.
   Documents an earlier version recorded without the sink are not sent
   by the upgrade; deleting such an AIBOM makes the controller create and
   send it again.

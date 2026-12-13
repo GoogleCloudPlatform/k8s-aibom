@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,6 +74,21 @@ type combinedOptions struct {
 	// configLoadDelay holds back every configuration load, so a test
 	// can rely on the workload reconcilers starting first.
 	configLoadDelay time.Duration
+	// configUnreadable makes every configuration load fail while true.
+	configUnreadable *atomic.Bool
+}
+
+// failingLoader is a snapshotLoader that fails while failing is true.
+type failingLoader struct {
+	snapshotLoader
+	failing *atomic.Bool
+}
+
+func (l failingLoader) Load(ctx context.Context) (config.LoadResult, error) {
+	if l.failing != nil && l.failing.Load() {
+		return config.LoadResult{}, errors.New("configuration unreadable")
+	}
+	return l.snapshotLoader.Load(ctx)
 }
 
 // delayedLoader is a snapshotLoader whose loads take at least delay.
@@ -141,8 +157,11 @@ func startCombinedEnvTestWith(t *testing.T, opts combinedOptions) *combinedEnv {
 
 	configRecOut := &captureRecorder{}
 	configRec := &AIBOMControllerConfigReconciler{
-		Client:      mgr.GetClient(),
-		Loader:      delayedLoader{snapshotLoader: loader, delay: opts.configLoadDelay},
+		Client: mgr.GetClient(),
+		Loader: failingLoader{
+			snapshotLoader: delayedLoader{snapshotLoader: loader, delay: opts.configLoadDelay},
+			failing:        opts.configUnreadable,
+		},
 		ConfigStore: configStore,
 		Recorder:    configRecOut,
 		ControllerPod: &corev1.ObjectReference{

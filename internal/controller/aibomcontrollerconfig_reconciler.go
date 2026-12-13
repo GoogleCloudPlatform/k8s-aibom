@@ -180,6 +180,10 @@ type AIBOMControllerConfigReconciler struct {
 	// internal/config package.
 	Loader snapshotLoader
 
+	// unreadLogged records that the failing first load was logged.
+	// Serialized like lastObserved.
+	unreadLogged bool
+
 	// ConfigStore is the atomic pointer hosting the live Snapshot.
 	// Read by every WorkloadReconciler on every reconcile.
 	ConfigStore *config.Store
@@ -268,6 +272,10 @@ func (r *AIBOMControllerConfigReconciler) Reconcile(ctx context.Context, req ctr
 		// controller-runtime will retry. lastObserved stays as-is so
 		// the eventual successful reconcile emits the correct
 		// transition event.
+		if !r.ConfigStore.Loaded() && !r.unreadLogged {
+			r.unreadLogged = true
+			logger.Error(err, "AIBOMControllerConfig has not been read yet; no workload is reconciled until it is")
+		}
 		return ctrl.Result{}, fmt.Errorf("load AIBOMControllerConfig: %w", err)
 	}
 
