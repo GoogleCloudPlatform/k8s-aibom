@@ -81,6 +81,14 @@ var SinkRetryRequeueAfter = time.Minute
 // the envtest suite can shrink it; production code never mutates it.
 var BootstrapRaceRequeueAfter = 2 * time.Second
 
+// ConfigLoadWait is how long a workload reconcile waits for the first
+// load of the configuration, which on a normal start takes a moment.
+var ConfigLoadWait = 5 * time.Second
+
+// ConfigLoadRequeueAfter is when a workload comes back if the
+// configuration was still not read after ConfigLoadWait.
+var ConfigLoadRequeueAfter = 10 * time.Second
+
 // fastPathStatusTouchInterval is the minimum time between timestamp-only
 // status writes for an unchanged workload.
 const fastPathStatusTouchInterval = 5 * time.Minute

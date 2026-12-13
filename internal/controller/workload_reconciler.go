@@ -119,6 +119,8 @@ type WorkloadReconciler struct {
 	//
 	// MUST NOT be nil. cmd/manager seeds the Store with DefaultSnapshot
 	// at boot; the AIBOMControllerConfigReconciler hot-reloads it.
+	// Reconciles wait for its first load (Store.WaitLoaded), so the
+	// seed is never used for a workload.
 	ConfigStore *config.Store
 
 	// ControllerName and ControllerVersion are stamped into BOM metadata
@@ -212,6 +214,17 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 	ctx, cancel := context.WithTimeout(ctx, DefaultReconcileTimeout)
 	defer cancel()
 	logger := log.FromContext(ctx)
+
+	// The workload controllers start together with the config
+	// controller, so on startup the Store may still hold compiled
+	// defaults. Nothing may be emitted, recorded or deleted on those.
+	// A config that cannot be read is one fault, reported by the config
+	// reconciler, so the workload comes back later without an error.
+	waitCtx, waitCancel := context.WithTimeout(ctx, ConfigLoadWait)
+	defer waitCancel()
+	if err := r.ConfigStore.WaitLoaded(waitCtx); err != nil {
+		return ctrl.Result{RequeueAfter: ConfigLoadRequeueAfter}, nil
+	}
 
 	// Load-once: every config-driven decision in this reconcile uses
 	// the same Snapshot pointer. Hot-reload via the

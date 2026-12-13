@@ -12,14 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Build the four sample k8s-aibom documents for the lineage-verdict mapping.
+"""Build the five sample k8s-aibom documents for the lineage-verdict mapping.
 
 Usage: build_samples.py <dir with the upstream records> <k8s-aibom golden document> <output dir>
 
 Input: the three decision records and runs from RedHatResearch/aibom-security
 (draft PR 100, docs/records/ and provenancebench/records/carrier-cdx.json), fetched
 by the reader, and a real k8s-aibom output document (this repository's golden file).
-Output: one CycloneDX 1.6 document per case, plus case 1 without digest binding.
+Output: one CycloneDX 1.6 document per case, plus case 1 without digest binding
+and case 1 with a second, conflicting outcome property.
 The upstream records are read for their field values and referenced by URL; their
 bytes are not copied into the output.
 Nothing here is implemented in k8s-aibom; the k8s-aibom:lineage:* names are a
@@ -138,3 +139,12 @@ for name, (c, r, bound) in cases.items():
         json.dump(doc, f, indent=2, ensure_ascii=False)
         f.write("\n")
     print("wrote", name)
+    if name == "case-1-known-parent":
+        # The same document with the outcome stated a second time, differently.
+        # A reader that takes the first value passes it; gate.sh holds.
+        model = next(c for c in doc["components"] if c["type"] == "machine-learning-model")
+        model["properties"].append(prop("k8s-aibom:lineage:outcome", "contradicted"))
+        with open(f"{out}/case-1-conflicting-outcome.cdx.json", "w") as f:
+            json.dump(doc, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        print("wrote case-1-conflicting-outcome")

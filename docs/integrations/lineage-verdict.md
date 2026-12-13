@@ -92,8 +92,20 @@ reads only properties and the component hash, and exits 0, 1 or 2.
 The case 1 document read after the record's `expires` gives
 `hold: record expired at 2027-12-05T10:00:00Z`.
 
-The gate's order is the point: binding first, then issuer, then
-liveness, and only then `outcome`. `contradicted` fails and
+A fifth document, `case-1-conflicting-outcome.cdx.json`, is case 1 with
+one property added: a second `k8s-aibom:lineage:outcome`, this one
+`contradicted`. A property list is ordered, but nothing makes a name
+unique in it, so a reader that takes the first value passes this
+document and a reader that takes the last fails it. The gate does
+neither. Before it reads anything else it checks that no lineage or
+signing property, and no SHA-256 hash, is stated twice with different
+values on the model, and that only one model component has the name:
+`hold: conflicting values for k8s-aibom:lineage:outcome`. A controller
+that wrote these properties would write each once; a second value means
+the document was assembled or edited by something else.
+
+The gate's order is the point: an unambiguous document first, then
+binding, then issuer, then liveness, and only then `outcome`. `contradicted` fails and
 `inconclusive` holds, so the two stay apart. A satisfied record that is
 not bound to the running model holds as well: a pass needs more than a
 good record.

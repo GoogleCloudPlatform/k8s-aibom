@@ -20,7 +20,7 @@ SHELL := /usr/bin/env bash -o pipefail
 
 # Versions of generated/downloaded tools.
 CONTROLLER_GEN_VERSION ?= v0.22.0
-ENVTEST_VERSION         ?= release-0.24
+ENVTEST_VERSION         ?= release-0.25
 ENVTEST_K8S_VERSION     ?= 1.34.0
 # Same Helm as CI (docs/release-checklist.md, "Before tagging").
 HELM_VERSION            ?= v3.22.1

@@ -197,10 +197,11 @@ All notable changes to k8s-aibom are documented here. The format follows
   controller-runtime v0.24's default priority queue can deadlock while a
   controller stops (kubernetes-sigs/controller-runtime#3540, fixed in
   v0.25.0), which delays process exit until the manager's grace period
-  on a rollout or node drain. Controllers use the classic workqueue until
-  the dependency is bumped (#417). Reconcile behaviour is unchanged; only
-  the queue's start-up ordering of the initial list differs. The same
-  deadlock made the envtest suite fail intermittently in CI.
+  on a rollout or node drain. controller-runtime is now v0.25.3, with
+  k8s.io/api, apimachinery and client-go at v0.37.0, and the controllers
+  use its default priority queue again (#417). Reconcile behaviour is
+  unchanged. The same deadlock made the envtest suite fail
+  intermittently in CI.
 
 - **Repeated pod events on an unchanged workload refresh AIBOM status at
   most once every five minutes** (#409). In a fake-client test with one
@@ -254,6 +255,39 @@ All notable changes to k8s-aibom are documented here. The format follows
   (`spec.components: not a list; skipped`,
   `spec.predictor.model.storageUri: not a string (int64); skipped`) and
   the rest of the CR is still read.
+
+- **Workloads are no longer reconciled before the configuration is
+  loaded.** The workload controllers start together with the one that
+  reads `AIBOMControllerConfig`, so at every controller start the
+  workloads already in the cluster were reconciled on the compiled
+  defaults, which have no sink, the default namespace selector and the
+  built-in runtime patterns. With a sink configured, a new or changed
+  workload was recorded as `Synced=True` / `CRDStatusOnly` and, its
+  input hash being unchanged from then on, never sent to the sink. With
+  a custom `namespaceSelector`, workloads were skipped until their next
+  event and existing AIBOMs could be deleted and created again. Workload
+  reconciles now wait until the configuration has been read once (an
+  absent or invalid CR counts; both run on the defaults as before).
+  Until then nothing is recorded: if no AIBOMs appear after a start,
+  look in the controller log for "AIBOMControllerConfig has not been
+  read yet", which carries the reason.
+  Documents an earlier version recorded without the sink are not sent
+  by the upgrade; deleting such an AIBOM makes the controller create and
+  send it again.
+
+### Security
+
+- **Built with Go 1.26.12 and `golang.org/x/net` v0.64.0.** Go 1.26.12
+  fixes several `net/http` and `mime/multipart` issues (GO-2026-7052,
+  GO-2026-7051, GO-2026-7049, GO-2026-7039, GO-2026-7037), and
+  `govulncheck` reported call paths to them from the webhook and GCS
+  sinks and from `kubectl aibom`. They are resource-exhaustion and
+  proxy connection-reuse issues in HTTP handling; the controller makes
+  outbound requests only to the API server, to sinks the operator
+  configures and to Sigstore services when verification is enabled. Both
+  modules (`.` and `./verifier`) move to the `go 1.26.12` directive;
+  `golang.org/x/crypto`, `x/sys`, `x/text`, `x/term`, `x/sync` and
+  `x/mod` move with `x/net`. `govulncheck` is clean on both modules.
 
 ## [1.7.0] - 2026-11-24
 
