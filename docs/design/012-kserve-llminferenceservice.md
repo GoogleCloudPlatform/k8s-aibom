@@ -1,8 +1,8 @@
 # Design 012: KServe LLMInferenceService inventory
 
-Status: Draft, 2026-12-10. Tracks [#457]. Review window: one week
-from the opening of the design PR, per [GOVERNANCE.md] and
-[VERSIONING.md]. Implementation follows design acceptance.
+Status: Draft, 2026-12-10, updated 2026-12-14. Tracks [#457].
+Review window: one week from the opening of the design PR, per
+[GOVERNANCE.md] and [VERSIONING.md]. Implementation follows design acceptance.
 
 ## Context
 
@@ -16,17 +16,19 @@ and adapter aliases in the service do not participate in that inventory.
 Add one AIBOM rooted at each opted-in, allowed
 `serving.kserve.io/v1alpha2 LLMInferenceService`. Keep the service's
 declared model identities and the generated serving workloads in the
-same document. The API pin is KServe [v0.22.0-rc0]. Its [CRD] serves
-both `v1alpha1` and `v1alpha2`, with `v1alpha2` as storage. The watch
-reads `v1alpha2`. A submission through a converted `v1alpha1`
+same document. The evidence below is from KServe [v0.22.0-rc0]. Its
+[CRD] serves both `v1alpha1` and `v1alpha2`, with `v1alpha2` as storage.
+The watch reads `v1alpha2`. A submission through a converted `v1alpha1`
 endpoint results in the same AIBOM. A cluster that only serves
-`v1alpha1` keeps its existing child-workload reports.
+`v1alpha1` keeps its existing child-workload reports. Recheck the
+served versions, ownership table, and default pool selector against
+`v0.22.0` when it is released. The implementation PR pins that tag.
 
 ## Ownership, runtime and routing
 
 The table follows KServe's [single-node], [multi-node] and optional
-[DisaggregatedSet] renderers at the pinned release. Arrows point from
-controller owner to child. The current walk column describes
+[DisaggregatedSet] renderers at the pinned release candidate. Arrows
+point from controller owner to child. The current walk column describes
 `rootDescendants` when called on a service fixture with the relevant
 child kinds registered. There is no service reconciler on main yet.
 
@@ -75,6 +77,22 @@ model or runtime evidence can still publish a workload record with
 empty model/runtime fields. The service kind establishes the inference
 category and supplies no identity for an individual model.
 
+### Upgrade effect
+
+On an existing cluster, one service AIBOM replaces the reports for its
+absorbed children under a new name. Consumers selecting AIBOMs by name
+see a new object followed by deletions. Archive sinks receive a new
+service document, and existing archive entries follow sink retention.
+
+Publish a readable service document from a complete ownership walk for
+the current service UID before removing any child report it replaces.
+Record each absorbed child in the document using the existing roll-up
+metadata. After publication, enqueue the absorbed children and recheck
+ownership before deletion. If discovery or publication fails, retain
+the child reports and retry. Both report types can be briefly visible
+during the upgrade. Record the change under `Changed` in [CHANGELOG.md]
+in the implementation PR.
+
 ### InferencePool membership
 
 [Design 007] matches the served `inference.networking.k8s.io/v1`
@@ -84,7 +102,7 @@ helper reads the root workload's templates. The KServe service's
 without template metadata. Supply the label maps of the owned serving
 templates in the table to the existing lookup for this lens.
 
-KServe's [default selector] uses the service name,
+KServe's [default selector] uses the service name in `app.kubernetes.io/name`,
 `app.kubernetes.io/part-of: llminferenceservice` and
 `kserve.io/component: workload`. The label is present on both
 single-node roles. KServe adds it to multi-node workers when the
@@ -92,9 +110,19 @@ worker is the endpoint or serves data-parallel ranks. The table
 describes the default selector. For a custom or referenced pool, use
 its selector and the generated template labels. A selector
 matches only when every required pair is present on one template.
-Record each matching pool once, even when several templates match.
-Use the existing pool view and unavailable-view behavior.
-`spec.router` is not needed as a source of membership facts.
+Check each template independently and record each matching pool once,
+even when several templates match. Use templates from verified owned
+serving children, excluding unrelated workloads and stale owner UIDs.
+
+If a read needed to discover those templates fails, the template set is
+incomplete. Reuse the pool view's defer and retry behavior to preserve
+previously published facts. A completed walk with no matching templates
+can clear those facts. Confirmed pool CRD removal follows Design 007.
+
+KServe supports v1 and [legacy v1alpha2] pools during migration. The
+existing pool view reads only `inference.networking.k8s.io/v1`.
+Recorded membership describes a configured selector match. Active
+Gateway routing is outside this signal.
 
 Reconcile the service when a serving child template is created,
 changed or removed, including changes to template labels with no Pod
@@ -119,15 +147,17 @@ from the shared manager cache.
   declaration order. The summary has one model entry per URI and uses
   the unnumbered name where present. The document retains the extra
   aliases and their corresponding evidence locators.
-- `spec.baseRefs` resolution is deferred. The declared model list
-  includes only fields visible on the service, with field-path evidence
-  and `declared` confidence. If the base URI is inherited and absent
-  from the service, emit no base model component. Direct adapter
-  declarations can still be reported. If a template is inherited,
-  an owned generated serving template can supply image, runtime and
-  selector evidence. Until that template exists, omit those facts.
-  Do not read `LLMInferenceServiceConfig` objects or reverse-engineer
-  inherited model URIs from container arguments or mount paths.
+- `LLMInferenceServiceConfig` reads and `spec.baseRefs` resolution are
+  deferred. If the service has a nonempty `spec.baseRefs` list and no
+  base URI, emit one `machine-learning-model` component named
+  `unresolved base model`, with `unresolved` confidence, `crd_field`
+  evidence source and `spec.baseRefs` as the evidence locator. The
+  component carries no URI or served name. Keep the marker in the
+  document and omit it from the model summary, as with other unresolved
+  model components. A service with neither a base URI nor base refs has
+  no base model component. Direct adapter declarations can still be
+  reported. An owned generated serving template can supply image,
+  runtime and selector evidence once it exists.
 
 Model artifact verification from KServe's [integrity RFC], other
 KServe APIs, router configuration, and changes to `InferenceService`
@@ -148,19 +178,27 @@ permissions.
 ## Acceptance
 
 - Unit coverage for direct model fields, shared adapter URIs,
-  adapter equal to base URI, optional served names and absent
-  inherited fields. Check summary entries and paired locator aliases
-  against the document.
+  adapter equal to base URI and optional served names. Check the
+  unresolved base model's locator and summary omission, the case with
+  neither a URI nor base refs, and direct adapters alongside unresolved
+  base refs. Check summary entries and paired locator aliases against
+  the document.
 - With test-only CRDs and owner references matching the table, show
   one service AIBOM for combined, split, mixed and DisaggregatedSet
   paths. Compare the split Deployment fixture with the baseline of
-  two child reports. Check that pre-existing child reports give way
-  to the service report and unrelated or stale-owner-UID workloads
-  remain separate.
+  two child reports. Check that pre-existing child reports remain
+  during an initial publication failure and are removed only after the
+  replacement document is available. Unrelated or stale-owner-UID
+  workloads retain their reports.
 - Exercise digests and runtime evidence from the intended templates.
+  Include an owned endpoint picker Deployment and verify that its
+  template supplies neither runtime evidence nor serving pool labels.
   Test default and custom pool selectors, worker-only endpoints,
-  a non-matching role, multiple roles matching the same pool, and a
-  template label change without a Pod event.
+  selector keys split across templates with no match, and multiple
+  templates matching one pool with one membership entry. Check that
+  unrelated children and stale owner UIDs do not contribute labels, a
+  temporary child read failure preserves published membership until
+  recovery, and a template label edit reconciles without a Pod event.
 - Verify late CRD installation, unsupported served version, removal,
   allowlist and namespace opt-in, and existing `InferenceService`
   behavior. Verify deterministic output and race-enabled tests
@@ -169,11 +207,12 @@ permissions.
 [#457]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/457
 [GOVERNANCE.md]: ../../GOVERNANCE.md#decision-making
 [VERSIONING.md]: ../../VERSIONING.md#release-cadence
+[CHANGELOG.md]: ../../CHANGELOG.md
 [Design 004]: 004-watch-isolation.md
 [Design 005]: 005-ownership-rollup.md
 [Design 006]: 006-workload-kind-allowlist.md
 [Design 007]: 007-llm-d-lens.md
-[Design 008]: https://github.com/GoogleCloudPlatform/k8s-aibom/pull/450
+[Design 008]: 008-kubeai-lens.md
 [late discovery amendment]: https://github.com/GoogleCloudPlatform/k8s-aibom/pull/247
 [v0.22.0-rc0]: https://github.com/kserve/kserve/tree/3469069dcced9e20a015fc8cd1e4ff120b8b2e02
 [CRD]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/config/crd/minimal/llmisvc/serving.kserve.io_llminferenceservices.yaml
@@ -181,4 +220,5 @@ permissions.
 [multi-node]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/controller/v1alpha2/llmisvc/workload_multi_node.go
 [DisaggregatedSet]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/controller/v1alpha2/llmisvc/workload_disaggregated.go
 [default selector]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/controller/v1alpha2/llmisvc/workload.go#L218-L229
+[legacy v1alpha2]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/apis/gie/v1alpha2pool/inferencepool_types.go#L18-L24
 [integrity RFC]: https://github.com/kserve/kserve/issues/5789
