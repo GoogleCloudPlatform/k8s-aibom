@@ -211,15 +211,6 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 - Show namespace-specific guidance when `kubectl aibom summary` finds no AIBOMs (#403).
 
-- **The release workflow fails where a chart push fails.** `helm push`
-  was piped through `tee` without `pipefail`, so a registry error left
-  the step green with an empty digest and the release stopped one step
-  later with an unrelated-looking attestation error (the first v1.7.0
-  attempt). Chart pushes now go through `hack/release/push-chart.sh`:
-  up to four attempts, and a non-zero exit when the push fails or prints
-  no digest. The release dry-run exercises the script's paths against a
-  stub. No change to published artefacts.
-
 - **`aibom_workloads_total` is now set (#398).** The gauge was registered
   but never written, so it had no series. The leader now recounts the
   AIBOMs in its cache every 15 seconds, by `category` and `runtime`
@@ -275,6 +266,8 @@ All notable changes to k8s-aibom are documented here. The format follows
   by the upgrade; deleting such an AIBOM makes the controller create and
   send it again.
 
+## [1.7.1] - 2026-12-14 (security PATCH)
+
 ### Security
 
 - **Built with Go 1.26.12 and `golang.org/x/net` v0.64.0.** Go 1.26.12
@@ -284,10 +277,22 @@ All notable changes to k8s-aibom are documented here. The format follows
   sinks and from `kubectl aibom`. They are resource-exhaustion and
   proxy connection-reuse issues in HTTP handling; the controller makes
   outbound requests only to the API server, to sinks the operator
-  configures and to Sigstore services when verification is enabled. Both
-  modules (`.` and `./verifier`) move to the `go 1.26.12` directive;
+  configures and to Sigstore services when verification is enabled.
+  The root and `verifier` modules move to the `go 1.26.12` directive;
   `golang.org/x/crypto`, `x/sys`, `x/text`, `x/term`, `x/sync` and
   `x/mod` move with `x/net`. `govulncheck` is clean on both modules.
+  No change to the controller's behaviour, the CRDs, the chart values,
+  the ClusterRole or the emitted document: upgrading from 1.7.0 is an
+  image and chart version bump only.
+
+### Fixed
+
+- **Release workflow: chart pushes retry and fail closed** (#423). A
+  registry error during a chart push no longer passes silently; the
+  push is retried and the release stops if it does not succeed. This
+  is the fix made on `main` after the v1.7.0 publication needed a
+  second attempt. It changes how the release is produced, not what is
+  in it.
 
 ## [1.7.0] - 2026-11-24
 
