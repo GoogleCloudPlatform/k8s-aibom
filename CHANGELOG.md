@@ -101,6 +101,20 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- **A truncated document is delivered once the configuration can
+  deliver it.** A document over `inlineThresholdBytes` with no external
+  sink configured is truncated, and its `truncationReason` says to
+  configure a GCS or webhook sink. Doing that, or raising the
+  threshold, changed nothing for the workload: the input hash covers
+  what the document says, not where it goes, so every later reconcile
+  took the dedup fast path and kept the truncated status, with no sink
+  emit, until the workload's inputs changed. A reconcile now rebuilds a
+  truncated document when the configuration in force can deliver it (it
+  fits under the threshold, or an external sink is configured), and
+  takes the fast path again once it is delivered. As for other
+  configuration fields, the change applies on each workload's next
+  reconcile; nothing is re-enqueued.
+
 - **The per-model recording rules and dashboard work when a pod has
   more than one model entry** (#451). `aibom_pod_info` has one series
   per pod per model and per served name, and the rules joined to it
