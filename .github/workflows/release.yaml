@@ -239,7 +239,6 @@ jobs:
 
     - name: Stage GitHub release assets and notes
       env:
-        GH_TOKEN: ${{ github.token }}
         DIGEST: ${{ steps.build.outputs.digest }}
       run: |
         set -euo pipefail
@@ -257,10 +256,16 @@ jobs:
 
         Attestation bundles (Sigstore, in-toto/DSSE) are attached as \`*.intoto.jsonl\` assets: SLSA build provenance for the image, both charts and the plugin archives, and the CycloneDX SBOM attestation for the image. Offline verification of a plugin archive: \`gh attestation verify kubectl-aibom_${TAG}_linux_amd64.tar.gz --owner GoogleCloudPlatform --bundle kubectl-aibom_${TAG}.provenance.intoto.jsonl\`
         EOF
-        generated_notes="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-          -f tag_name="${TAG}" --jq '.body // empty' 2>/dev/null || true)"
-        if [ -n "${generated_notes}" ]; then
-          printf '\n%s\n' "${generated_notes}" >> "${stage_dir}/EXIT_GATE_CHANGELOG"
+        prev_tag="$(git describe --tags --abbrev=0 "${TAG}^")"
+        merged_prs="$(git log "${prev_tag}..${TAG}" --merges --first-parent --pretty=format:'- %s (%h)')"
+        if [ -n "${merged_prs}" ]; then
+          {
+            printf '\n## What'\''s Changed\n\n'
+            printf '%s\n' "${merged_prs}"
+            printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "${GITHUB_REPOSITORY}" "${prev_tag}" "${TAG}"
+          } >> "${stage_dir}/EXIT_GATE_CHANGELOG"
+        else
+          echo "::warning::No merged PRs found between ${prev_tag} and ${TAG}; release notes will not include a merged PR list."
         fi
         cp -p \
           install.yaml \
