@@ -132,6 +132,12 @@ All notable changes to k8s-aibom are documented here. The format follows
   admission rule applies only when the field is set.
   All releases up to 1.7.1 are affected on such clusters.
 
+- **`Ready` returns to `True` once a workload reconciles again after a
+  failure.** A failed scrape or BOM build sets `Ready=False`. If the
+  next good reconcile found the inputs unchanged it took the dedup fast
+  path, which kept the old conditions, so the AIBOM read `ScrapeFailed`
+  or `BuildFailed` until the workload's inputs changed.
+
 - **A truncated document is delivered once the configuration can
   deliver it.** A document over `inlineThresholdBytes` with no external
   sink configured is truncated, and its `truncationReason` says to

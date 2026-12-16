@@ -649,7 +649,7 @@ const reasonExtractionErrorsPersistent = "ExtractionErrorsPersistent"
 // are not part of the input hash, so a workload whose unchanged spec
 // keeps producing the same errors takes the fast path from its second
 // reconcile on and must still be counted there. The fast path keeps the
-// previous conditions, so a Stale this function set is cleared here
+// previous Stale condition, so one this function set is cleared here
 // once the errors are gone.
 func recordExtractionErrors(status *aibomv1beta1.AIBOMStatus, prev int32, errs []error, threshold int32) {
 	if threshold <= 0 {
