@@ -231,6 +231,13 @@ install.yaml: helm
 		grep -v "^---$$" $$file >> install.yaml; \
 	done
 	$(HELM) template k8s-aibom charts/k8s-aibom -n k8s-aibom-system >> install.yaml
+
+# Package one published install manifest for Operator Lifecycle Manager.
+OLM_INSTALL_MANIFEST ?=
+.PHONY: olm-bundle
+olm-bundle:
+	go run ./hack/olm-bundle -manifest "$(OLM_INSTALL_MANIFEST)" -version "$(VERSION)"
+
 .PHONY: image
 image:
 	docker build --build-arg VERSION=$(VERSION) -t $(IMG) .

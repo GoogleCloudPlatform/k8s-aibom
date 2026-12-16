@@ -55,3 +55,36 @@ jobs:
         git fetch --quiet --depth=1 origin "refs/tags/v*:refs/tags/v*"
         hack/verify-changelog-released_test.sh
         make verify-changelog
+
+  olm-bundle:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        persist-credentials: false
+    - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      with:
+        go-version-file: go.mod
+    - name: Validate OLM bundle from a published release
+      run: |
+        curl -fsSL https://github.com/GoogleCloudPlatform/k8s-aibom/releases/download/v1.7.1/install.yaml -o "$RUNNER_TEMP/install.yaml"
+        curl -fsSL https://github.com/operator-framework/operator-sdk/releases/download/v1.42.3/operator-sdk_linux_amd64 -o "$RUNNER_TEMP/operator-sdk"
+        (
+          cd "$RUNNER_TEMP"
+          sha256sum -c <<'CHECKSUMS'
+        dd277857cac1a1b0fab8563302fed6456c076d8d79860055f802824fca623347  install.yaml
+        887a3bb0d63ccc4ca47a522d0c8ffac56d9d5246f6a2bd886b4ed23eb2e2672f  operator-sdk
+        CHECKSUMS
+        )
+        chmod +x "$RUNNER_TEMP/operator-sdk"
+        make olm-bundle VERSION=v1.7.1 OLM_INSTALL_MANIFEST="$RUNNER_TEMP/install.yaml"
+        "$RUNNER_TEMP/operator-sdk" bundle validate ./dist/olm/bundle --select-optional suite=operatorframework
+    - name: Create kind cluster for scorecard
+      uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3 # v1.12.0
+      with:
+        version: v0.31.0
+        kubectl_version: v1.35.0
+        node_image: kindest/node:v1.35.0
+        cluster_name: olm-scorecard
+    - name: Run Operator SDK scorecard
+      run: '"$RUNNER_TEMP/operator-sdk" scorecard ./dist/olm/bundle --namespace default --wait-time 120s'

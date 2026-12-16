@@ -66,6 +66,10 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Added
 
+- **Operator Lifecycle Manager bundle** (#345). Generate a catalog bundle
+  from a published release's install manifest. The bundle carries both CRDs
+  and the digest-pinned controller with the published deployment settings.
+
 - **The chart's install notes ask adopters to say so.** The project
   collects no usage data; `helm install` and `helm upgrade` now end with
   a pointer to `ADOPTERS.md`, which also accepts an issue in place of a
