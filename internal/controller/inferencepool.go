@@ -675,10 +675,11 @@ func documentSHA(a *aibomv1beta1.AIBOM) string {
 // inline document; this process's record of the document the AIBOM
 // carries (external or truncated documents); or the stored input hash,
 // when it equals the hash without pool facts (none were published).
-// When none of these determines them, which needs a document that is
-// not inline and was not written or confirmed by this process, the
-// update is deferred rather than risk removing published facts; it
-// proceeds once the view is readable again.
+// An AIBOM with no document yet has published none. When none of these
+// determines them, which needs a document that is not inline and was
+// not written or confirmed by this process, the update is deferred
+// rather than risk removing published facts; it proceeds once the view
+// is readable again.
 func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, inputs *scraper.BOMInputs, existing *aibomv1beta1.AIBOM) (facts []scraper.InferencePoolMembership, deferred bool, err error) {
 	if r.Pools == nil || inputs.Category != scraper.CategoryInference {
 		return nil, false, nil
@@ -687,7 +688,10 @@ func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, in
 	if st == PoolViewUsable || st == PoolViewRemoved {
 		return facts, false, nil
 	}
-	if existing == nil {
+	if existing == nil || !hasPublishedDocument(existing) {
+		// Nothing was published for this workload yet (the AIBOM is
+		// new, or its first status write failed), so no facts can be
+		// lost by writing the document now.
 		return nil, false, nil
 	}
 	if prev, ok := publishedInferencePools(existing); ok {
@@ -706,6 +710,13 @@ func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, in
 		return nil, false, nil
 	}
 	return nil, true, nil
+}
+
+// hasPublishedDocument reports whether a document was ever written to
+// the AIBOM's status. A status that carries only conditions, or none,
+// has published no routing facts.
+func hasPublishedDocument(a *aibomv1beta1.AIBOM) bool {
+	return a.Status.BOMDocument != nil || a.Status.BOMHash != "" || a.Status.InputHash != ""
 }
 
 // publishedInferencePools reads the routing facts of the AIBOM's

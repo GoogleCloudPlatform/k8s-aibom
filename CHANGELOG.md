@@ -101,6 +101,17 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- **An AIBOM whose first status write failed gets its status.** A
+  reconcile that finds an AIBOM without status defers for two seconds,
+  taking the status write to be still in flight. If that write had
+  failed, or the controller stopped between the create and the write,
+  every later reconcile deferred again and the status stayed empty. The
+  deferral now ends one minute after the AIBOM was created. For an
+  inference workload the same AIBOM was also held back for as long as
+  the InferencePool view was unavailable, for example on a cluster
+  without the InferencePool CRD, although it had published no pool
+  facts to protect. It is written now.
+
 - **A truncated document is delivered once the configuration can
   deliver it.** A document over `inlineThresholdBytes` with no external
   sink configured is truncated, and its `truncationReason` says to

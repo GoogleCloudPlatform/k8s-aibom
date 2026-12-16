@@ -197,7 +197,7 @@ type WorkloadReconcileRequest struct {
 //  3. Skip if BOMInputs.Confidence is Unresolved (no inference signal).
 //  4. Compute input hash; consult existing AIBOM CR for dedup.
 //     - Match -> fast path: update status changes or refresh an overdue timestamp.
-//     - Bootstrap race (AIBOM exists, Status.LastReconciled nil) -> defer.
+//     - Bootstrap race (AIBOM newly created, Status.LastReconciled nil) -> defer.
 //  5. Build the BOM.
 //  6. Fan out to external sinks in parallel (see emitToExternalSinks).
 //  7. Build the full AIBOMStatus.
@@ -341,6 +341,11 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// Real Get error (not "doesn't exist yet"). Surface it.
 		return ctrl.Result{}, fmt.Errorf("get existing AIBOM: %w", existingErr)
 	}
+	if apierrors.IsNotFound(existingErr) {
+		// A recorded emission describes an AIBOM that is gone. It must
+		// not hold back the status of the one created now.
+		r.emittedStore().forget(aibomKey)
+	}
 	// InferencePool membership (Design 007 §2): only the sorted facts
 	// enter the hash, never the view's availability, so a pool change
 	// rebuilds the document and a watch flap alone does not.
@@ -436,7 +441,10 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// InputHash. Note: If customer-authored AIBOM CRs are ever supported
 		// (e.g., via a future admission webhook), the webhook must initialize
 		// Status.LastReconciled to a non-nil sentinel value so they are not
-		// misidentified as a bootstrap race and deferred indefinitely.
+		// misidentified as a bootstrap race.
+		// The deferral ends bootstrapRaceWindow after the AIBOM was
+		// created: a status write that has not landed by then failed or
+		// never ran, and only a later reconcile can redo it.
 		// The deferral MUST carry its own requeue: the Owns-watch is
 		// predicated on GenerationChangedPredicate, so the Status
 		// Update event this branch previously waited for is filtered
@@ -444,7 +452,7 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// collapses any timer a concurrent reconcile scheduled (the
 		// workqueue keeps one entry per item) — which is exactly how
 		// a sink retry was being lost.
-		if existing.Status.LastReconciled == nil {
+		if existing.Status.LastReconciled == nil && time.Since(existing.CreationTimestamp.Time) < bootstrapRaceWindow {
 			logger.V(1).Info("AIBOM Status not yet populated by prior reconcile, deferring briefly",
 				"workload_namespace", req.Workload.Namespace,
 				"workload_name", req.Workload.Name,

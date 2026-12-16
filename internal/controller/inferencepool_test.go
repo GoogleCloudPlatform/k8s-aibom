@@ -282,7 +282,9 @@ func TestInferencePoolFacts_Decision(t *testing.T) {
 	}
 	published := []scraper.InferencePoolMembership{{Pool: "ns/old"}}
 	inline := aibomWithDoc(t, published)
-	external := &aibomv1beta1.AIBOM{}
+	// A document that is not inline and that this process never recorded.
+	external := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{
+		BOMDocument: &aibomv1beta1.BOMDocumentRef{SHA256: "sha-external"}}}
 	noPoolHash, _ := scraper.HashBOMInputs(inputs())
 	externalNoPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: noPoolHash}}
 
@@ -311,6 +313,10 @@ func TestInferencePoolFacts_Decision(t *testing.T) {
 		{"confirmed removal clears unknowable external facts", removed, scraper.CategoryInference, external, nil, false},
 		{"unavailable, first document: none", unsynced, scraper.CategoryInference, nil, nil, false},
 		{"unavailable, hash proves none", unsynced, scraper.CategoryInference, externalNoPools, nil, false},
+		// No document was ever written (first status write failed, or
+		// only a failure condition): nothing published, nothing to keep.
+		{"unavailable, no document yet: none", unsynced, scraper.CategoryInference, &aibomv1beta1.AIBOM{}, nil, false},
+		{"inactive, no document yet: none", inactive, scraper.CategoryInference, &aibomv1beta1.AIBOM{}, nil, false},
 		// Not inline and not recorded by this process (e.g. after a
 		// restart): never dropped, the update waits for the view.
 		{"unsynced, unknowable: defer", unsynced, scraper.CategoryInference, external, nil, true},
