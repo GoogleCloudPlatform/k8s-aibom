@@ -152,6 +152,35 @@ Minimal test-only Grove CRDs live under `config/crd/external/`.
 
 ## Pinned CRDs
 
+### KubeAI `kubeai.org/v1.Model`
+
+**Tested against the API shape in [KubeAI v0.25.1].** The Model CRD is
+namespaced and the lens reads the served `v1` version. Its watch starts
+when `models.kubeai.org` becomes ready and the workload-kind allowlist
+permits `kubeai.org/Model`. Both namespace opt-in and the usual
+third-party watch recovery apply.
+
+**Scraper:** `internal/scraper/kubeai.go` (`inference.kubeai`).
+**Reconciler:** `internal/controller/kubeai_controller.go`.
+
+The lens reads `spec.engine`, `spec.url`, `spec.adapters[].{name,url}`,
+`spec.image`, and the vLLM served-name argument from `spec.args`.
+It matches direct controller owner references by group, kind, name and UID.
+It reads only the `server` image and its status image ID from owned Pods.
+See [Design 008](design/008-kubeai-lens.md) for the evidence and alias rules.
+
+URLs longer than 1,024 characters use a stable `sha256:<hex>` identity in
+the document, summary, and metrics. The lens considers the first 256 adapter
+declarations in order and records any omissions under
+`k8s-aibom:truncation:adapter-declarations-dropped`. The separate
+256-component document limit gives runtime, base model, and image evidence
+priority over adapter-only components. Omitted components are counted as
+`components-dropped:<n>` in `k8s-aibom:truncation:applied`.
+
+**Test-only minimal CRD:** [`config/crd/external/kubeai.org_models.yaml`](../config/crd/external/kubeai.org_models.yaml).
+
+[KubeAI v0.25.1]: https://github.com/kubeai-project/kubeai/blob/v0.25.1/api/k8s/v1/model_types.go
+
 ### KServe `serving.kserve.io/v1beta1.InferenceService`
 
 **Scraper:** `internal/scraper/kserve.go` (`KServeInferenceServiceScraper`,
@@ -436,8 +465,9 @@ and batch templates, LeaderWorkerSet leader/worker templates, each
 DisaggregatedSet role's templates and each Dynamo component's (and
 component role's) `podTemplate`. Live Pods, labels a webhook adds to
 Pods, and the workload's own `metadata.labels` never count. KServe
-InferenceService and NIMService declare no Pod template the scraper
-reads and so never match. A match records the pool's configured
+InferenceService, NIMService and KubeAI Model declare no Pod template the
+scraper reads and so never match. Models can publish independently of
+the InferencePool view. A match records the pool's configured
 selector only: no pod ownership, model identity, digest, Gateway route,
 Endpoint Picker health or traffic is inferred.
 

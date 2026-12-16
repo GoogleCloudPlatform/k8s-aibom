@@ -89,6 +89,7 @@ fact so an auditor can trace it back without cluster access.
 | `k8s-aibom:evidence:confidence` / `k8s-aibom:evidence:confidence:<i>` | On the same merged component only: the confidence of the first-found source and of the i-th further source. Absent on a component read from one source, whose `k8s-aibom:confidence` is that source's. |
 | `k8s-aibom:redaction:applied` | Present when a field of this component was redacted at emission; value names the redaction class. Redaction is recorded, never silent. |
 | `k8s-aibom:truncation:applied` | On `metadata.properties`, present when the per-document component cap dropped components; value `components-dropped:<n>`. |
+| `k8s-aibom:truncation:adapter-declarations-dropped` | On `metadata.properties`, count of KubeAI adapter declarations beyond the first 256, including declarations that would share a model component. Omitted when zero. |
 
 ## `k8s-aibom:runtime`, `k8s-aibom:identity`, `k8s-aibom:image`, `k8s-aibom:container`, `k8s-aibom:volume`, `k8s-aibom:dataset`, `k8s-aibom:dependency`, `k8s-aibom:model`
 

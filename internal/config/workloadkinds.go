@@ -44,6 +44,7 @@ var KnownWorkloadKinds = []schema.GroupKind{
 	{Group: "apps.nvidia.com", Kind: "NIMService"},
 	{Group: "leaderworkerset.x-k8s.io", Kind: "LeaderWorkerSet"},
 	{Group: "disaggregatedset.x-k8s.io", Kind: "DisaggregatedSet"},
+	{Group: "kubeai.org", Kind: "Model"},
 }
 
 // coreGroupSpelling is how the core API group is written in a

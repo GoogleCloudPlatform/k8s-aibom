@@ -177,7 +177,7 @@ const (
 // overwhelming majority of Deployments — return immediately with no
 // request.
 func resolveTrackedOwner(ctx context.Context, c client.Client, obj client.Object, tracked *TrackedKinds) (*OwnedWorkload, ownerOutcome, error) {
-	if tracked == nil {
+	if tracked == nil || obj.GetObjectKind().GroupVersionKind() == kubeAIModelGVK {
 		return nil, ownerNone, nil
 	}
 	ns := obj.GetNamespace()
@@ -190,6 +190,12 @@ func resolveTrackedOwner(ctx context.Context, c client.Client, obj client.Object
 		gv, err := schema.ParseGroupVersion(ref.APIVersion)
 		if err != nil {
 			return nil, ownerUnresolved, fmt.Errorf("owner %s/%s apiVersion %q: %w", ref.Kind, ref.Name, ref.APIVersion, err)
+		}
+		gk := gv.WithKind(ref.Kind).GroupKind()
+		if gk == kubeAIModelGVK.GroupKind() {
+			// A Model reports only directly owned Pods. A workload with
+			// a Model ancestor still needs its own inventory.
+			return nil, ownerNone, nil
 		}
 		// Every hop is fetched and identity-checked, including the final
 		// tracked owner: a reference's name alone would let a lingering
@@ -208,7 +214,7 @@ func resolveTrackedOwner(ctx context.Context, c client.Client, obj client.Object
 			// controller that owns it re-parents it.
 			return nil, ownerUnresolved, fmt.Errorf("owner %s/%s uid %s does not match reference %s", ref.Kind, ref.Name, next.GetUID(), ref.UID)
 		}
-		if tracked.Owns(schema.GroupKind{Group: gv.Group, Kind: ref.Kind}) {
+		if tracked.Owns(gk) {
 			return &OwnedWorkload{Kind: ref.Kind, Name: ref.Name, UID: ref.UID}, ownerTracked, nil
 		}
 		cur = next

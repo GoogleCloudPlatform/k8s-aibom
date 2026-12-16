@@ -163,6 +163,10 @@ type WorkloadReconcileRequest struct {
 	// Workload is the scraper-input view of this workload.
 	Workload scraper.Workload
 
+	// ListPods loads Pod evidence after discovery gating for kinds that
+	// must fail the reconcile when a Pod list fails.
+	ListPods func(context.Context) ([]corev1.Pod, error)
+
 	// AIBOMName is the metadata.name of the AIBOM CR for this
 	// workload. Convention: lowercase(kind) + "-" + workload-name
 	// (see AIBOMNameForWorkload).
@@ -286,6 +290,13 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 	// stateless w.r.t. config; the load-once invariant is structurally
 	// enforced because the *InferenceConfig flows through Scrape and
 	// into every extraction helper as a parameter.
+	if req.ListPods != nil {
+		pods, err := req.ListPods(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		req.Workload.Pods = pods
+	}
 	inputs, err := r.Scraper.Scrape(ctx, req.Workload, snap.Patterns)
 	if err != nil {
 		r.persistFailureStatus(ctx, req, "ScrapeFailed", fmt.Sprintf("scrape failed: %v", err))
@@ -387,7 +398,7 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 			if skipFastPathStatusTouch(&existing.Status, &next) {
 				// The status write is skipped, but the pod set may have
 				// changed: keep the identity series (Design 011) current.
-				metrics.SetWorkloadInfo(aibomKey.String(), existing.Status.Summary, ownedPodNames(req.Workload.Pods))
+				publishWorkloadInfo(aibomKey, existing.Status.Summary, req.Workload.Pods, inputs)
 				return ctrl.Result{}, nil
 			}
 			existing.Status = next
@@ -400,7 +411,7 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 			}
 			// The document is unchanged but the pod set may not be
 			// (Design 011): refresh the identity series every reconcile.
-			metrics.SetWorkloadInfo(aibomKey.String(), existing.Status.Summary, ownedPodNames(req.Workload.Pods))
+			publishWorkloadInfo(aibomKey, existing.Status.Summary, req.Workload.Pods, inputs)
 			return ctrl.Result{}, nil
 		}
 		// Stale cache: this process already emitted exactly this document
@@ -444,7 +455,11 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// collapses any timer a concurrent reconcile scheduled (the
 		// workqueue keeps one entry per item) — which is exactly how
 		// a sink retry was being lost.
-		if existing.Status.LastReconciled == nil {
+		// Model replacements can inherit a pending AIBOM. After the owner
+		// update succeeds but a status write fails, its current owner ref
+		// cannot distinguish a failed write from a cache delay. The emitted
+		// hash above already handles successful writes awaiting cache sync.
+		if existing.Status.LastReconciled == nil && req.Workload.Kind != scraper.KubeAIModelKind {
 			logger.V(1).Info("AIBOM Status not yet populated by prior reconcile, deferring briefly",
 				"workload_namespace", req.Workload.Namespace,
 				"workload_name", req.Workload.Name,
@@ -535,7 +550,7 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		return ctrl.Result{}, fmt.Errorf("update AIBOM status: %w", err)
 	}
 	r.Pools.remember(aibom, pools)
-	metrics.SetWorkloadInfo(aibomKey.String(), aibom.Status.Summary, ownedPodNames(req.Workload.Pods))
+	publishWorkloadInfo(aibomKey, aibom.Status.Summary, req.Workload.Pods, inputs)
 	if sinkFailed || (aibom.Status.BOMDocument != nil && aibom.Status.BOMDocument.Truncated) {
 		// A truncated document was delivered nowhere: a later reconcile
 		// under a configuration that can deliver it must not be taken
@@ -1080,8 +1095,15 @@ func (r *WorkloadReconciler) EnqueueWorkloadForPod(targetKind string) handler.Ma
 	}
 }
 
-// ownedPodNames lists the names of the pods a reconcile gathered for the
-// workload, the pod set the identity series (Design 011) describe.
+func publishWorkloadInfo(key types.NamespacedName, summary *aibomv1beta1.AIBOMSummary, pods []corev1.Pod, inputs *scraper.BOMInputs) {
+	var aliases map[string][]string
+	if len(pods) != 0 {
+		aliases = bom.IndexedServedModelNames(inputs.Components)
+	}
+	metrics.SetWorkloadInfoWithAliases(key.String(), summary, ownedPodNames(pods), aliases)
+}
+
+// ownedPodNames lists the names of the Pods described by the identity series.
 func ownedPodNames(pods []corev1.Pod) []string {
 	out := make([]string, 0, len(pods))
 	for i := range pods {

@@ -82,6 +82,9 @@ type ThirdPartyWatch struct {
 	CRD        string
 	Reconciler reconcile.Reconciler
 	Base       *WorkloadReconciler
+	// PodWatch overrides the default transitive ownership watch for kinds
+	// with a different Pod attribution rule.
+	PodWatch func(cache.Cache) source.Source
 	// Run, when set, makes this an auxiliary candidate rather than a
 	// workload kind (the InferencePool view, Design 007 §2): discovery
 	// treats its CRD exactly like a workload kind's, and Run is called
@@ -701,9 +704,15 @@ func (s *WatchSupervisor) runOnce(ctx context.Context, w ThirdPartyWatch, uid ty
 	// Pods the root owns transitively (Design 005): digest changes in
 	// a Dynamo worker pod re-reconcile the graph, not just the pod's
 	// Deployment (which is rolled up and produces nothing itself).
-	if err := c.Watch(source.Kind(s.SharedCache, client.Object(&corev1.Pod{}),
-		handler.EnqueueRequestsFromMapFunc(w.Base.EnqueueRootForPod(schema.GroupKind{Group: w.GVK.Group, Kind: w.GVK.Kind})),
-		PodImageIDChangedPredicate())); err != nil {
+	podWatch := w.PodWatch
+	if podWatch == nil {
+		podWatch = func(shared cache.Cache) source.Source {
+			return source.Kind(shared, client.Object(&corev1.Pod{}),
+				handler.EnqueueRequestsFromMapFunc(w.Base.EnqueueRootForPod(w.GVK.GroupKind())),
+				PodImageIDChangedPredicate())
+		}
+	}
+	if err := c.Watch(podWatch(s.SharedCache)); err != nil {
 		return fmt.Errorf("watch Pod for %s: %w", w.Name, err)
 	}
 	if err := c.Watch(source.Kind(s.SharedCache, client.Object(&corev1.Namespace{}),

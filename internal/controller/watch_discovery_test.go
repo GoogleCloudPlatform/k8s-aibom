@@ -291,6 +291,7 @@ func TestThirdPartyWatchCRDNames_MatchFixturesAndRBAC(t *testing.T) {
 		(&NIMServiceReconciler{}).Watch(),
 		(&LeaderWorkerSetReconciler{}).Watch(),
 		(&DisaggregatedSetReconciler{}).Watch(),
+		(&KubeAIModelReconciler{}).Watch(),
 		(&InferencePoolView{}).Watch(),
 	}
 	fixtures := map[string]map[string]interface{}{}
@@ -345,6 +346,9 @@ func TestThirdPartyWatchCRDNames_MatchFixturesAndRBAC(t *testing.T) {
 		// Design 007 §2: InferencePools are read, never written.
 		if !hasReadOnlyRule(t, string(b), "inference.networking.k8s.io", "inferencepools") {
 			t.Errorf("%s: want exactly get/list/watch on inference.networking.k8s.io inferencepools", path)
+		}
+		if !hasReadOnlyRule(t, string(b), "kubeai.org", "models") {
+			t.Errorf("%s: want exactly get/list/watch on kubeai.org models", path)
 		}
 	}
 }
