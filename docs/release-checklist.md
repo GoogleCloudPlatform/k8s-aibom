@@ -33,6 +33,11 @@ the tag step with a new version.
    contract as one versioned set — any release changes their
    qualification target. Give downstream maintainers a heads-up,
    especially for unscheduled security patches landing mid-qualification.
+8. GitHub release token: the GitHub release is created by OSS Exit Gate
+   (#458), not by the workflow, using a repository token the maintainers
+   store with Exit Gate. Confirm that token has not expired before
+   tagging. If it has, the image and charts still publish and the GitHub
+   release never appears.
 
 ## Real-cluster verification (GKE)
 
@@ -91,8 +96,15 @@ commit:
    that on the release tracking issue (v1.7.0 precedent, #315).
 3. The release workflow builds and publishes: multi-arch image (ghcr),
    Helm chart and CRDs chart (OCI, same version, both attested),
-   install.yaml (digest-pinned), SBOM, provenance attestations, GitHub
-   release with notes.
+   install.yaml (digest-pinned), SBOM and provenance attestations. It
+   then hands the release assets and notes to OSS Exit Gate (#458),
+   which creates the GitHub release a few minutes after the workflow
+   finishes; the run summary shows the staged version and manifest. Wait
+   for it with `gh release view vX.Y.Z` before the steps below. If the
+   release does not appear, read the Exit Gate failure notification
+   before re-running anything. Exit Gate does not overwrite assets on an
+   existing release: if a release was created with only some of its
+   assets, delete those assets on GitHub before re-running the job.
 
 ## After publishing
 
@@ -114,6 +126,11 @@ commit:
    `charts/k8s-aibom-crds` package.)
 5. Update the adoption metrics log (image pull baseline for the new
    version).
+6. A release tagged on a release branch (a patch such as v1.7.1 on
+   `release-1.7`): forward-port its CHANGELOG section to `main` the same
+   day. `hack/verify-changelog-released.sh` compares `main` with the
+   latest release tag, so until `main` carries the new section the check
+   fails on `main` and on every open pull request (#467).
 
 ## Plugin distribution (after publishing)
 
