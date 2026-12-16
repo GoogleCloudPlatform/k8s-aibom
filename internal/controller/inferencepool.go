@@ -732,6 +732,7 @@ func documentSHA(a *aibomv1beta1.AIBOM) string {
 // lookup state and no pools, unless this process has since written a
 // different document; or the stored input hash,
 // when it equals the hash without pool facts (none were published).
+// An AIBOM with no document yet has published none.
 // When none of these determines them, which needs a document that is
 // not inline and was not written or confirmed by this process, the
 // update is deferred rather than risk removing published facts; it
@@ -753,7 +754,10 @@ func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, in
 		return facts, aibomv1beta1.InferencePoolLookupKnown, false, nil
 	}
 	const unavailable = aibomv1beta1.InferencePoolLookupUnavailable
-	if existing == nil {
+	if existing == nil || !hasPublishedDocument(existing) {
+		// Nothing was published for this workload yet (the AIBOM is
+		// new, or its first status write failed), so no facts can be
+		// lost by writing the document now.
 		return nil, unavailable, false, nil
 	}
 	if prev, ok := publishedInferencePools(existing); ok {
@@ -780,6 +784,13 @@ func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, in
 		return nil, unavailable, false, nil
 	}
 	return nil, unavailable, true, nil
+}
+
+// hasPublishedDocument reports whether a document was ever written to
+// the AIBOM's status. A status that carries only conditions, or none,
+// has published no routing facts.
+func hasPublishedDocument(a *aibomv1beta1.AIBOM) bool {
+	return a.Status.BOMDocument != nil || a.Status.BOMHash != "" || a.Status.InputHash != ""
 }
 
 // publishedInferencePools reads the routing facts of the AIBOM's

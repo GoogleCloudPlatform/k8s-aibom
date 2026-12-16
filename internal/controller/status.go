@@ -82,6 +82,11 @@ var SinkRetryRequeueAfter = time.Minute
 // the envtest suite can shrink it; production code never mutates it.
 var BootstrapRaceRequeueAfter = 2 * time.Second
 
+// bootstrapRaceWindow is how long after its creation an AIBOM without
+// status is still taken for that race. The status write follows the
+// create at once; this leaves room for a slow API server.
+const bootstrapRaceWindow = time.Minute
+
 // ConfigLoadWait is how long a workload reconcile waits for the first
 // load of the configuration, which on a normal start takes a moment.
 var ConfigLoadWait = 5 * time.Second
