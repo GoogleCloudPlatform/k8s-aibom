@@ -459,6 +459,8 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// update succeeds but a status write fails, its current owner ref
 		// cannot distinguish a failed write from a cache delay. The emitted
 		// hash above already handles successful writes awaiting cache sync.
+		// See TestIntegration_KubeAIReconcileFailuresAndRestart, subtest
+		// "replacement retries after owner update".
 		if existing.Status.LastReconciled == nil && req.Workload.Kind != scraper.KubeAIModelKind {
 			logger.V(1).Info("AIBOM Status not yet populated by prior reconcile, deferring briefly",
 				"workload_namespace", req.Workload.Namespace,
