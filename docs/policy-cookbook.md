@@ -6,6 +6,11 @@ consume the facts. Every example below is **audit/advisory mode**;
 enforce only after you've watched the audit results in your own
 clusters.
 
+The Kyverno examples use CEL-based `ValidatingPolicy` resources
+(`policies.kyverno.io/v1`) with background scanning enabled. See
+[Kyverno's CEL migration guide](https://kyverno.io/docs/guides/migration-to-cel/)
+if you're switching from `ClusterPolicy`.
+
 ## 1. "AI runtimes must be inventoried" (Kyverno)
 
 Namespaces running recognizable AI-serving images should carry the
@@ -13,78 +18,92 @@ opt-in label — otherwise those workloads are invisible to inventory.
 This audit surfaces the gap without touching the workload:
 
 ```yaml
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
   name: ai-workloads-should-be-inventoried
 spec:
-  validationFailureAction: Audit
-  background: true
-  rules:
-    - name: known-ai-runtime-needs-optin
-      match:
-        any:
-          - resources:
-              kinds: [Deployment, StatefulSet]
-      preconditions:
-        all:
-          # Matches the common serving-runtime image families the
-          # controller detects; extend to taste.
-          - key: "{{ request.object.spec.template.spec.containers[?contains(image, 'vllm') || contains(image, 'triton') || contains(image, 'text-generation-inference') || contains(image, 'nvcr.io/nim/')] | length(@) }}"
-            operator: GreaterThan
-            value: 0
-      context:
-        - name: nsLabels
-          apiCall:
-            urlPath: "/api/v1/namespaces/{{ request.namespace }}"
-            jmesPath: "metadata.labels"
-      validate:
-        message: >-
-          Namespace {{ request.namespace }} runs an AI serving runtime
-          but is not opted in to runtime inventory. Label it:
-          kubectl label ns {{ request.namespace }} aibom.k8saibom.dev/enabled=true
-        deny:
-          conditions:
-            all:
-              - key: "{{ nsLabels.\"aibom.k8saibom.dev/enabled\" || '' }}"
-                operator: NotEquals
-                value: "true"
+  validationActions: [Audit]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets]
+  matchConditions:
+    - name: known-ai-runtime
+      expression: >-
+        object.spec.template.spec.containers.exists(c,
+          ['vllm', 'triton', 'text-generation-inference', 'nvcr.io/nim/']
+            .exists(pattern, c.image.contains(pattern)))
+  validations:
+    - expression: >-
+        has(namespaceObject.metadata.labels) &&
+        'aibom.k8saibom.dev/enabled' in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels['aibom.k8saibom.dev/enabled'] == 'true'
+      messageExpression: >-
+        'Namespace ' + object.metadata.namespace +
+        ' runs an AI serving runtime but is not opted in to runtime inventory. Label it: ' +
+        'kubectl label ns ' + object.metadata.namespace + ' aibom.k8saibom.dev/enabled=true'
 ```
 
 ## 2. "Production models should be verified" (Kyverno, over AIBOM CRs)
 
 With `spec.verification` enabled (v1.5.0+), each model summary carries
 `signed: unsigned|claimed|verified`. Audit AIBOMs in production
-namespaces whose models aren't verified:
+namespaces whose models aren't verified. The policy checks the controller's
+reported status; there's nothing to audit until it lists a model.
+
+Before applying this policy, make sure Kyverno's reports controller can
+`get`, `list`, and `watch` `aiboms` in the `aibom.k8saibom.dev` API
+group for background scans. With Kyverno's default RBAC, grant these
+permissions with this aggregated role:
 
 ```yaml
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kyverno:aibom-reader
+  labels:
+    rbac.kyverno.io/aggregate-to-reports-controller: "true"
+rules:
+  - apiGroups: ["aibom.k8saibom.dev"]
+    resources: ["aiboms"]
+    verbs: ["get", "list", "watch"]
+```
+
+Then apply the policy:
+
+```yaml
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
   name: prod-models-should-be-verified
 spec:
-  validationFailureAction: Audit
-  background: true
-  rules:
-    - name: unverified-model-in-prod
-      match:
-        any:
-          - resources:
-              kinds: [AIBOM]
-              namespaceSelector:
-                matchLabels:
-                  environment: production
-      validate:
-        message: >-
-          {{ request.object.metadata.name }} serves a model whose
-          signature is not verified (see status.summary.models[].signed
-          and the signature.* properties in the BOM document).
-        deny:
-          conditions:
-            any:
-              - key: "{{ request.object.status.summary.models[?signed != 'verified'] | length(@) }}"
-                operator: GreaterThan
-                value: 0
+  validationActions: [Audit]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        environment: production
+    resourceRules:
+      - apiGroups: ["aibom.k8saibom.dev"]
+        apiVersions: ["v1alpha1", "v1beta1"]
+        operations: [CREATE, UPDATE]
+        resources: [aiboms]
+  validations:
+    - expression: >-
+        !has(object.status) || !has(object.status.summary) ||
+        !has(object.status.summary.models) ||
+        object.status.summary.models.all(m, has(m.signed) && m.signed == 'verified')
+      messageExpression: >-
+        object.metadata.name + ' serves a model whose signature is not verified ' +
+        '(see status.summary.models[].signed and the signature.* properties in the BOM document).'
 ```
 
 Advisory by design: an unverified model may be perfectly legitimate
@@ -144,7 +163,7 @@ spec:
 ## Composition notes
 
 - These compose with, and never replace, image-signature admission
-  (sigstore policy-controller, Kyverno verifyImages): those gate
+  (sigstore policy-controller, Kyverno `ImageValidatingPolicy`): those gate
   *container images* at admission; k8s-aibom records *model* facts at
   runtime. Different subjects, complementary controls.
 - `kubectl aibom summary` is the human-shaped view of the same facts

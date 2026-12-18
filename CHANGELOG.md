@@ -6,6 +6,12 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Kyverno policy cookbook** (#473). Migrated both audit-only recipes
+  from `ClusterPolicy` to CEL-based `ValidatingPolicy` and documented
+  the read permissions needed for background scans of AIBOMs.
+
 ### One model component per name (v1.8.0)
 
 - **A model named by several sources is one `machine-learning-model`
