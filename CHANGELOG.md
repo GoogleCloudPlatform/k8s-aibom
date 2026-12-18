@@ -111,6 +111,27 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- **AIBOMs can be created on clusters that enforce owner-reference
+  permissions (OpenShift).** Every reconciler wrote the AIBOM's owner
+  reference with `blockOwnerDeletion: true`, the library default. Where
+  the `OwnerReferencesPermissionEnforcement` admission plugin is enabled,
+  which OpenShift does by default and upstream Kubernetes does not
+  (none of the GKE runs in `docs/evidence` meet it), setting that field
+  requires `update` on the owner's
+  `finalizers` subresource. The controller only reads workloads, so the
+  API server refused every AIBOM create with "cannot set
+  blockOwnerDeletion if an ownerReference refers to a resource you can't
+  set finalizers on" and nothing was inventoried. The reference is now
+  written with `blockOwnerDeletion: false`. The AIBOM is still
+  garbage-collected with its workload; the only difference is that a
+  foreground deletion of the workload no longer waits for the AIBOM,
+  which the inventory should never have made it do. No new permission is
+  needed. An existing AIBOM keeps its old reference until its next full
+  write, when the workload's inputs change; a status-only refresh of an
+  unchanged workload does not touch it, and that is harmless, since the
+  admission rule applies only when the field is set.
+  All releases up to 1.7.1 are affected on such clusters.
+
 - **A truncated document is delivered once the configuration can
   deliver it.** A document over `inlineThresholdBytes` with no external
   sink configured is truncated, and its `truncationReason` says to
