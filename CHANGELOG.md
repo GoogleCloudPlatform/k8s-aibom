@@ -120,7 +120,10 @@ All notable changes to k8s-aibom are documented here. The format follows
   garbage-collected with its workload; the only difference is that a
   foreground deletion of the workload no longer waits for the AIBOM,
   which the inventory should never have made it do. No new permission is
-  needed. Existing AIBOMs keep their reference until their next write.
+  needed. An existing AIBOM keeps its old reference until its next full
+  write, when the workload's inputs change; a status-only refresh of an
+  unchanged workload does not touch it, and that is harmless, since the
+  admission rule applies only when the field is set.
   All releases up to 1.7.1 are affected on such clusters.
 
 - **A truncated document is delivered once the configuration can
