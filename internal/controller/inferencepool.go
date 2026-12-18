@@ -680,7 +680,9 @@ func documentSHA(a *aibomv1beta1.AIBOM) string {
 // update is deferred rather than risk removing published facts; it
 // proceeds once the view is readable again.
 func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, inputs *scraper.BOMInputs, existing *aibomv1beta1.AIBOM) (facts []scraper.InferencePoolMembership, deferred bool, err error) {
-	if r.Pools == nil || inputs.Category != scraper.CategoryInference {
+	// KubeAI Models own Pods directly and have no Pod template against
+	// which an InferencePool selector can be matched.
+	if r.Pools == nil || inputs.Category != scraper.CategoryInference || req.Workload.Kind == scraper.KubeAIModelKind {
 		return nil, false, nil
 	}
 	facts, st := r.Pools.Lookup(req.Workload.Namespace, scraper.PodTemplateLabels(req.Workload.Object))
