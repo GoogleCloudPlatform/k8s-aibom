@@ -41,6 +41,10 @@ jobs:
       with:
         persist-credentials: false
 
+    - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      with:
+        go-version-file: go.mod
+
     - name: Set up QEMU
       uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
@@ -56,6 +60,16 @@ jobs:
         tags: k8s-aibom:dry-run
         build-args: |
           VERSION=v0.0.0-dryrun
+
+    - name: Pin chart values for the release dry run
+      # No image is published in this job. Use a placeholder digest to
+      # exercise the release's chart rendering without pulling an image.
+      env:
+        IMAGE: ghcr.io/googlecloudplatform/k8s-aibom
+        DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      run: |
+        yq -i '.image.repository = strenv(IMAGE) | .image.digest = strenv(DIGEST)' \
+          charts/k8s-aibom/values.yaml
 
     - name: Set up Helm
       uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
@@ -84,3 +98,17 @@ jobs:
       # HELM override: the Makefile defaults to ./bin/helm and its
       # self-bootstrap cannot write to the runner; use setup-helm's binary.
       run: make install.yaml HELM="$(command -v helm)"
+
+    - name: Validate OLM bundle from the rendered install.yaml
+      # Operator SDK requires a nonzero CSV version.
+      run: |
+        make olm-bundle VERSION=v0.0.1 OLM_INSTALL_MANIFEST=install.yaml
+        curl -fsSL https://github.com/operator-framework/operator-sdk/releases/download/v1.42.3/operator-sdk_linux_amd64 -o "$RUNNER_TEMP/operator-sdk"
+        (
+          cd "$RUNNER_TEMP"
+          sha256sum -c <<'CHECKSUMS'
+        887a3bb0d63ccc4ca47a522d0c8ffac56d9d5246f6a2bd886b4ed23eb2e2672f  operator-sdk
+        CHECKSUMS
+        )
+        chmod +x "$RUNNER_TEMP/operator-sdk"
+        "$RUNNER_TEMP/operator-sdk" bundle validate ./dist/olm/bundle --select-optional suite=operatorframework

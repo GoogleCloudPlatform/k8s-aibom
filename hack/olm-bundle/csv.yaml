@@ -1,0 +1,60 @@
+apiVersion: operators.coreos.com/v1alpha1
+kind: ClusterServiceVersion
+metadata:
+  annotations:
+    capabilities: Basic Install
+    categories: AI/Machine Learning
+    description: Inventory AI workloads running on Kubernetes.
+    repository: https://github.com/GoogleCloudPlatform/k8s-aibom
+  labels:
+    operatorframework.io/arch.amd64: supported
+    operatorframework.io/arch.arm64: supported
+    operatorframework.io/os.linux: supported
+spec:
+  displayName: k8s-aibom
+  description: |
+    k8s-aibom inventories AI workloads in opted-in namespaces and reports
+    models, runtimes, and supporting evidence as CycloneDX documents.
+  maturity: stable
+  minKubeVersion: 1.27.0
+  provider:
+    name: k8s-aibom
+    url: https://github.com/GoogleCloudPlatform/k8s-aibom
+  links:
+    - name: Documentation
+      url: https://googlecloudplatform.github.io/k8s-aibom/
+  installModes:
+    - type: OwnNamespace
+      supported: false
+    - type: SingleNamespace
+      supported: false
+    - type: MultiNamespace
+      supported: false
+    - type: AllNamespaces
+      supported: true
+  customresourcedefinitions:
+    owned:
+      - name: aiboms.aibom.k8saibom.dev
+        version: v1beta1
+        kind: AIBOM
+        displayName: AI Bill of Materials
+        description: AI inventory for one workload.
+        resources:
+          - kind: Deployment
+            version: v1
+      - name: aibomcontrollerconfigs.aibom.k8saibom.dev
+        version: v1beta1
+        kind: AIBOMControllerConfig
+        displayName: Controller Configuration
+        description: Cluster-wide settings for AI inventory discovery and delivery.
+        resources:
+          - kind: Deployment
+            name: k8s-aibom
+            version: v1
+        specDescriptors:
+          - path: bomGeneration
+            displayName: Document generation
+            description: Controls inline document size and when a report becomes stale.
+          - path: logging
+            displayName: Logging
+            description: Controls the controller's log format and level.

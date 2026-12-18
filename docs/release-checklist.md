@@ -147,3 +147,13 @@ commit:
    `kubectl-aibom_checksums.txt` on the release.
 2. Validate locally: `kubectl krew install --manifest=hack/krew/aibom.yaml`.
 3. PR the updated manifest over kubernetes-sigs/krew-index `plugins/aibom.yaml` (version-bump PRs are lightly reviewed; consider krew-release-bot to automate this step).
+
+## OLM bundle (after publishing a stable release)
+
+Generate the bundle from the same release's published `install.yaml`.
+
+```sh
+make olm-bundle VERSION=vX.Y.Z OLM_INSTALL_MANIFEST=/path/to/install.yaml
+```
+
+The [OLM guide](install-olm.md) covers local bundle and install validation.
