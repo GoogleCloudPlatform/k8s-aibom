@@ -23,7 +23,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -66,7 +65,7 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		Workload:  workload,
 		AIBOMName: AIBOMNameForWorkload("batch", "Job", job.Name),
 		SetOwnerReference: func(a *aibomv1beta1.AIBOM) error {
-			return controllerutil.SetControllerReference(&job, a, r.Scheme)
+			return setAIBOMOwner(&job, a, r.Scheme)
 		},
 		BOMBuildOptions: bom.BuildOptions{
 			WorkloadKind:      "Job",
