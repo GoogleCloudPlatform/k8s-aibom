@@ -6,6 +6,12 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ## [Unreleased]
 
+### Design
+
+- **Observed Pod-only containers** (#453). Added a design proposal for an
+  opt-in inventory of containers present in owned Pods but absent from their
+  templates. Implementation awaits design review.
+
 ### Changed
 
 - **Kyverno policy cookbook** (#473). Migrated both audit-only recipes
