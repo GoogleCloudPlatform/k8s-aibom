@@ -1,6 +1,6 @@
 # Design 012: KServe LLMInferenceService inventory
 
-Status: Draft, 2026-12-10, updated 2026-12-14. Tracks [#457].
+Status: Draft, 2026-12-10, updated 2026-12-17. Tracks [#457].
 Review window: one week from the opening of the design PR, per
 [GOVERNANCE.md] and [VERSIONING.md]. Implementation follows design acceptance.
 
@@ -58,12 +58,23 @@ They do not run the KServe controller or a GPU workload.
 
 Reuse [Design 005]'s controller-owner references and UID checks for
 ownership. The AIBOM name and workload reference belong to the service.
-Inspect only serving-role templates in that ownership closure. Use
-KServe's generated role metadata to distinguish serving children from
-auxiliary Deployments such as the endpoint picker. Labels can identify
-a role after ownership is established. They never establish ownership.
-With a DisaggregatedSet, read its role templates once. Its generated
-LeaderWorkerSets and Pods still participate in roll-up and Pod evidence.
+Inspect only serving-role templates in that ownership closure. For an
+owned Deployment, require the `kserve.io/component` key in the
+Deployment's own `metadata.labels`. Check only for presence, including
+an empty value. A [referenced InferencePool] can overwrite the value.
+Use the Deployment metadata for this check because service authors can
+set labels on the Pod template. Labels identify the role only after
+ownership is verified.
+
+An owned Deployment without the key is auxiliary. The [endpoint picker]
+and [standalone tokenizer] are both auxiliary and supply no serving
+runtime or InferencePool membership evidence. The [tokenizer preset]
+uses `docker.io/vllm/vllm-openai-cpu`, which would otherwise match the
+vLLM runtime detector. The Deployment label check applies only to
+Deployments. LeaderWorkerSets and DisaggregatedSets already carry
+serving templates. With a DisaggregatedSet, read its role templates
+once. Its generated LeaderWorkerSets and Pods still participate in
+roll-up and Pod evidence.
 
 Use existing image matching for the runtime and existing Pod-status
 matching for container image digests. Keep the providing object and
@@ -114,10 +125,12 @@ Check each template independently and record each matching pool once,
 even when several templates match. Use templates from verified owned
 serving children, excluding unrelated workloads and stale owner UIDs.
 
-If a read needed to discover those templates fails, the template set is
-incomplete. Reuse the pool view's defer and retry behavior to preserve
-previously published facts. A completed walk with no matching templates
-can clear those facts. Confirmed pool CRD removal follows Design 007.
+Detect incomplete child-template reads independently of pool view
+health. If a read needed to discover those templates fails, defer the
+membership update and retain previously published facts until a retry
+succeeds, even if the pool view is healthy. A completed walk with no
+matching templates can clear those facts. Confirmed pool CRD removal
+follows Design 007.
 
 KServe supports v1 and [legacy v1alpha2] pools during migration. The
 existing pool view reads only `inference.networking.k8s.io/v1`.
@@ -191,14 +204,20 @@ permissions.
   replacement document is available. Unrelated or stale-owner-UID
   workloads retain their reports.
 - Exercise digests and runtime evidence from the intended templates.
-  Include an owned endpoint picker Deployment and verify that its
-  template supplies neither runtime evidence nor serving pool labels.
-  Test default and custom pool selectors, worker-only endpoints,
+  Include owned serving Deployments with empty and overridden
+  `kserve.io/component` values in their Deployment metadata. Verify
+  that they still contribute serving templates. Include an owned
+  endpoint picker with `kserve.io/component: workload` on its Pod
+  template only and an owned standalone tokenizer using the preset
+  vLLM image. Verify that neither contributes serving runtime evidence
+  or pool membership, even when a pool selector matches its template.
+- Test default and custom pool selectors, worker-only endpoints,
   selector keys split across templates with no match, and multiple
   templates matching one pool with one membership entry. Check that
   unrelated children and stale owner UIDs do not contribute labels, a
-  temporary child read failure preserves published membership until
-  recovery, and a template label edit reconciles without a Pod event.
+  temporary child read failure with a healthy pool view preserves
+  published membership until recovery, and a template label edit
+  reconciles without a Pod event.
 - Verify late CRD installation, unsupported served version, removal,
   allowlist and namespace opt-in, and existing `InferenceService`
   behavior. Verify deterministic output and race-enabled tests
@@ -219,6 +238,10 @@ permissions.
 [single-node]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/controller/v1alpha2/llmisvc/workload_single_node.go
 [multi-node]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/controller/v1alpha2/llmisvc/workload_multi_node.go
 [DisaggregatedSet]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/controller/v1alpha2/llmisvc/workload_disaggregated.go
+[referenced InferencePool]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/controller/v1alpha2/llmisvc/workload.go#L316-L333
+[endpoint picker]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/controller/v1alpha2/llmisvc/scheduler.go#L2623-L2629
+[standalone tokenizer]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/controller/v1alpha2/llmisvc/tokenizer.go#L81-L89
+[tokenizer preset]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/config/llmisvcconfig/config-llm-tokenizer.yaml#L13
 [default selector]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/controller/v1alpha2/llmisvc/workload.go#L218-L229
 [legacy v1alpha2]: https://github.com/kserve/kserve/blob/3469069dcced9e20a015fc8cd1e4ff120b8b2e02/pkg/apis/gie/v1alpha2pool/inferencepool_types.go#L18-L24
 [integrity RFC]: https://github.com/kserve/kserve/issues/5789
