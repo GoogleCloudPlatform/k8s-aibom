@@ -174,7 +174,41 @@ type AIBOMSummary struct {
 	// "declared", "inferred", "unresolved" — see
 	// docs/scraper-heuristics.md for the aggregation rule.
 	Confidence string `json:"confidence,omitempty"`
+
+	// InferencePools lists the names of the Gateway API Inference
+	// Extension InferencePools (inference.networking.k8s.io/v1) whose
+	// spec.selector.matchLabels all match one of the workload's declared
+	// Pod templates (Design 007 §2), sorted, each once. Every pool is in
+	// the workload's namespace, workload.namespace. The list is the
+	// membership the BOM document records as
+	// k8s-aibom:routing:inferencePool properties. A match is a configured
+	// selector match only: it attributes no pod, model, digest or traffic
+	// to the workload. Read it together with InferencePoolLookup.
+	// +optional
+	InferencePools []string `json:"inferencePools,omitempty"`
+
+	// InferencePoolLookup is whether the controller could establish the
+	// workload's InferencePool membership when it last reconciled it.
+	// "known": an InferencePool list/watch had synchronized, or a removal
+	// of the InferencePool CRD was confirmed (no pool exists); an empty
+	// InferencePools then means no selector matched. "unavailable": the
+	// CRD is absent or not Ready, or the pools could not be listed or
+	// watched; no new membership is added, and InferencePools keeps the
+	// membership last published, which may be stale. Empty for workloads
+	// whose membership is not evaluated (only inference workloads are
+	// matched) and in summaries written before this field existed.
+	// +kubebuilder:validation:Enum=known;unavailable
+	// +optional
+	InferencePoolLookup string `json:"inferencePoolLookup,omitempty"`
 }
+
+// InferencePool membership lookup states (AIBOMSummary.InferencePoolLookup).
+const (
+	// InferencePoolLookupKnown: membership was established.
+	InferencePoolLookupKnown = "known"
+	// InferencePoolLookupUnavailable: membership could not be established.
+	InferencePoolLookupUnavailable = "unavailable"
+)
 
 // WorkloadSummary identifies a tracked workload by its Kubernetes
 // coordinates, plus the controller's high-level category classification.

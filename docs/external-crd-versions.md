@@ -457,11 +457,33 @@ equals the hash without pool facts. Membership facts, never the view's
 availability, enter the input hash, so temporary availability changes
 alone re-emit nothing; confirmed removal changes the membership facts.
 
+**Status summary (Part 2b).** `status.summary.inferencePools` lists the
+names of the pools the document records, sorted, and
+`status.summary.inferencePoolLookup` says whether they were established:
+`known` from a usable view or a confirmed CRD removal, `unavailable`
+while the view is unavailable (the list is then the membership last
+published). The summary is written in the same status update as the
+document, so a summary that records a lookup state and no pools proves
+an external or truncated document carries no pool facts, also after a
+controller restart. (A summary read from a cache that has not yet caught
+up with a newer document this process wrote is not used as that proof.)
+The lookup state never enters the input hash: an outage and its recovery
+update the summary only, and nothing is emitted. The view is per
+process and starts unavailable, so after a controller restart or leader
+change summaries read `unavailable` until the new pool list syncs, and
+then `known` again; likewise when a removed CRD is installed again.
+`kubectl aibom find --pool` shows such rows with a warning instead of
+excluding them.
+
 **Known limitation.** The in-memory record does not survive a
 controller restart, and sinks are write-only. So after a restart, for an
-AIBOM whose document is external or truncated and whose stored input
-hash does not prove it had no pool facts, published membership cannot
-be determined while the view is unavailable. The controller then leaves
+AIBOM whose document is external or truncated, whose summary lists
+pools (it names them but not their Endpoint Pickers) or predates the
+pool fields, and whose stored input hash does not prove it had no pool
+facts, published membership cannot be determined while the view is
+unavailable. A summary that recorded `known` is changed to
+`unavailable` meanwhile (a summary that predates the pool fields keeps
+no lookup state). The controller then leaves
 that document unchanged and retries (logged at V(1)) rather than risk
 removing facts; it is updated as soon as the view is readable. If the
 CRD has been absent since startup, such a document waits until the CRD
