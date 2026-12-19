@@ -1,8 +1,10 @@
 # Design 013: Containers observed only in owned Pods
 
-Status: Draft, 2026-12-18. Tracks [#453].
+Status: Draft, 2026-12-18. Proposed for acceptance without an implementation
+schedule. Tracks [#453].
 Review window: one week from the opening of the design PR, per
-[GOVERNANCE.md] and [VERSIONING.md]. Implementation follows design acceptance.
+[GOVERNANCE.md] and [VERSIONING.md]. Implementation waits for a concrete
+consumer of per-workload observed-container inventory.
 
 ## Problem and boundary
 
@@ -10,7 +12,12 @@ The current document inventories containers from a workload's Pod templates.
 A mutating admission webhook or operator can add a container to a live Pod
 without adding it to that template. The controller already lists owned Pods
 for image digest resolution, but drops these extra containers. AICR's mirror
-completeness check needs their images and currently reads Pod exports instead.
+completeness check currently reads Pod listings. Its maintainers confirmed
+that it will continue to do so: it needs every image in every namespace,
+including operator Pods in system namespaces that are deliberately outside
+this opt-in workload inventory. No consumer has committed to using this
+feature, so this design records a possible per-workload contract without
+scheduling implementation.
 
 Add an opt-in `spec.discovery.observePodContainers` boolean, absent/false by
 default through 1.x. When false, retain the current scrape, hash, watches,
@@ -35,7 +42,8 @@ empty Pod list is different from a failed list.
 
 Identify a container by `(regular|init, name)`. A Pod container whose key is
 absent from its matching template is observed-only. A changed image under a
-declared name is outside this feature. Do not inspect ephemeral containers.
+declared name, or a template container missing from a Pod, is outside this
+feature. Do not inspect ephemeral containers.
 Ignore Pods with a deletion timestamp: they no longer represent the current
 set, and the subsequent delete event will enqueue the owner. Include pending
 Pods because their specs are already observable; an absent status digest is
@@ -60,12 +68,15 @@ Use `k8s-aibom:evidence:source=pod_observed` and a name-keyed locator
 `pods[*].spec.initContainers[name=<name>]`. The wildcard is intentional:
 Pod names and UIDs must not enter the document. Add
 `k8s-aibom:container:inTemplate=false` and
-`k8s-aibom:container:observedPodCount=<decimal>` to each such component.
-The count is the number of distinct, non-deleting owned Pods carrying that
-exact fact. A Pod contributes once. Declared components gain neither
-property, preserving their bytes. Existing `pod_status` evidence continues
-to mean a digest read for a declared component; the new source tells readers
-that the *container itself* was found in a Pod.
+`k8s-aibom:container:observedIn=all|some` to each such component. For each
+exact fact, `all` means it appears in every eligible, non-deleting owned Pod;
+`some` means it appears in at least one but not all. A Pod contributes once
+to the coverage decision. A missing template or incomplete Pod read makes
+the observation incomplete rather than reducing its denominator. Declared
+components gain neither property, preserving their bytes. Existing
+`pod_status` evidence continues to mean a digest read for a declared
+component; the new source tells readers that the *container itself* was
+found in a Pod.
 
 The document also gets `k8s-aibom:observation:podContainers` on metadata,
 with `no_pods`, `none_injected`, or `observed` as its value. `no_pods` means
@@ -80,20 +91,19 @@ read waits to publish observed-container facts.
 
 Sort the distinct facts by container kind, name, image reference and digest
 before adding components. Sort any evidence and properties through the
-existing builder. Include only the sorted facts, counts, and observation
+existing builder. Include only the sorted facts, coverage, and observation
 state in `BOMInputs` and its input hash, not Pod names, UIDs, order, status
 timestamps, or unrelated Pod fields. With the option off, omit the new input
 fields entirely. A Pod update with the same normalized facts deduplicates;
-a changed fact produces one new document for the resulting state.
+a changed fact or coverage state produces one new document for the resulting
+state.
 
-Exact counts and zero-Pod state are document facts. A scale-up, scale-down,
-or rollout that changes a count necessarily changes the input hash and
-regenerates the document, even when the set of injected image identities is
-unchanged. This is the cost of the requested exact counts; it cannot also
-guarantee one emission for an entire multi-Pod rollout. Kubernetes event
-coalescing may combine intermediate counts, but correctness must not depend
-on it. The implementation should measure the resulting reconcile and sink
-volume before enabling this on large namespaces.
+Coverage and zero-Pod state are document facts. A scale-up or scale-down that
+preserves the observed facts and their `all`/`some` coverage leaves the input
+hash and emitted document unchanged. Adding or removing a Pod that changes
+coverage, including during a rollout, is a real transition and emits a new
+document. Kubernetes event coalescing may combine intermediate states, but
+correctness must not depend on it.
 
 Extend the Pod event predicate, when enabled, to enqueue on relevant Pod
 spec container/init-container changes as well as creation, deletion and
@@ -111,33 +121,42 @@ component cap, with its existing truncation signal.
 
 ## Alternatives considered
 
-Keeping template-only inventory preserves stable documents but cannot serve
-the mirror-completeness consumer. Reporting every Pod as its own document
-would duplicate declared containers and abandon the workload-level AIBOM
-contract. Reporting only the set of injected images would avoid count churn
-but cannot show how widely a sidecar is present; exact counts are therefore
-included with their update cost stated above.
+Keeping template-only inventory preserves stable documents but cannot show
+observed-only containers to a future per-workload consumer. This design does
+not serve the current mirror-completeness check, which will keep reading Pod
+listings across all namespaces. Reporting every Pod as its own document would
+duplicate declared containers and abandon the workload-level AIBOM contract.
+Exact Pod counts were dropped because ordinary scaling and rollout steps
+would regenerate the document and send it to sinks even when the observed
+image set was unchanged. Reporting only that set would avoid this churn but
+would not distinguish a container present in every eligible Pod from one
+present in only some. `all`/`some` coverage provides that distinction while
+remaining stable when scaling does not change coverage.
 
-## Implementation and verification after acceptance
+## Implementation and verification if a consumer emerges
 
-Implement the flag in both served config versions and generated CRDs, add
-the evidence and property taxonomy, then test the following before changing
-golden documents intentionally:
+Once a concrete consumer needs this per-workload view, implement the flag as
+a new `AIBOMControllerConfig` field in both served versions and generated
+CRDs. That is an API change: the implementation PR needs a `VERSIONING.md`
+entry and a maintainer merge. Add the evidence and property taxonomy, then
+test the following before changing golden documents intentionally:
 
 - Default-off byte and hash compatibility, including Pod creation and
   injection under an existing workload.
 - Regular and init injection, absent status, image digest from the same Pod,
-  and two concurrent image/digest variants with stable counts and ordering.
+  and two concurrent image/digest variants with stable coverage and ordering.
 - Owned versus selector-only Pods, old ReplicaSet template during rollout,
   rolled-up children, a missing template, and an incomplete Pod read.
 - No Pods versus Pods with no injection, Pod add/delete and status events,
-  stable hashes on reordered Pods and unrelated Pod updates.
+  stable hashes on reordered Pods, unrelated Pod updates, and scaling that
+  preserves the observed facts and coverage; new hashes on `all`/`some`
+  transitions.
 - Component-cap truncation and no runtime/model extraction from the added
   container.
 
 The implementation PR updates [scraper heuristics], the [property taxonomy],
-and the changelog with the user-visible opt-in behavior. This design PR
-records the proposed contract for maintainer review before code changes.
+and the changelog with the user-visible opt-in behavior. Acceptance of this
+design records the proposed contract; it does not schedule code changes.
 
 [#453]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/453
 [GOVERNANCE.md]: ../../GOVERNANCE.md

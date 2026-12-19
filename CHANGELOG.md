@@ -10,7 +10,7 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 - **Observed Pod-only containers** (#453). Added a design proposal for an
   opt-in inventory of containers present in owned Pods but absent from their
-  templates. Implementation awaits design review.
+  templates. Implementation remains unscheduled pending a concrete consumer.
 
 ### Changed
 
