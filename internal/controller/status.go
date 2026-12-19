@@ -21,6 +21,7 @@ import (
 	"slices"
 	"time"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	aibomv1beta1 "github.com/GoogleCloudPlatform/k8s-aibom/api/v1beta1"
@@ -170,8 +171,9 @@ func (b *StatusBuilder) BuildStatus(doc *bom.Document, opts SummaryOptions, sink
 	return status
 }
 
-// BuildFastPathStatus returns a copy of prev with ONLY LastReconciled
-// and ObservedGeneration updated. Used by the reconciler when the
+// BuildFastPathStatus returns a copy of prev with LastReconciled and
+// ObservedGeneration updated, and Ready back to True if a failed cycle
+// had set it False. Used by the reconciler when the
 // BOM input hash matches the previous reconcile, meaning no BOM
 // regeneration or sink emission is warranted but the controller's
 // "I've seen this generation" signal needs to update.
@@ -183,7 +185,8 @@ func (b *StatusBuilder) BuildStatus(doc *bom.Document, opts SummaryOptions, sink
 //   - InputHash (still matches)
 //   - Conditions including their LastTransitionTime values (per the
 //     K8s condition convention, LastTransitionTime updates only on
-//     status transitions, not on every reconcile)
+//     status transitions, not on every reconcile), except Ready=False
+//     and an observedGeneration that Ready carries
 //
 // The caller must pass the existing AIBOMStatus (from a Get on the
 // AIBOM CR) as prev; nil is treated as zero-value (which would
@@ -205,6 +208,23 @@ func (b *StatusBuilder) BuildFastPathStatus(prev *aibomv1beta1.AIBOMStatus, gene
 	out := prev.DeepCopy()
 	out.LastReconciled = &now
 	out.ObservedGeneration = generation
+	// A matching hash means this cycle succeeded and the published
+	// document is current, so a Ready=False left by a failed cycle
+	// (persistFailureStatus) is over.
+	ready := apimeta.FindStatusCondition(out.Conditions, aibomv1beta1.ConditionReady)
+	if ready != nil && ready.Status == metav1.ConditionFalse {
+		*ready = metav1.Condition{
+			Type:               aibomv1beta1.ConditionReady,
+			Status:             metav1.ConditionTrue,
+			ObservedGeneration: generation,
+			Reason:             aibomv1beta1.ReasonBOMGenerated,
+			Message:            "BOM generated successfully",
+			LastTransitionTime: now,
+		}
+	} else if ready != nil && ready.ObservedGeneration != 0 {
+		// Set by an earlier recovery: keep it in step with the status.
+		ready.ObservedGeneration = generation
+	}
 	return *out
 }
 
