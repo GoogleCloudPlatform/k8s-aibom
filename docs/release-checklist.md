@@ -9,9 +9,10 @@ the tag step with a new version.
 ## Before tagging
 
 1. `main` is green: all required checks passing on the release commit.
-2. `CHANGELOG.md`: move `[Unreleased]` into a new version section with
-   today's date; entries reviewed for accuracy, migration notes included
-   for any behavior change.
+2. `CHANGELOG.md`: run `make changelog-release VERSION=x.y.z` to assemble
+   `changelog.d/` fragments (and any existing `[Unreleased]` entries) into a
+   new version section with today's date; review entries for accuracy and
+   migration notes.
 3. Version consistency: chart `version`/`appVersion` are derived at
    package time and the binary version at build time from the tag — no
    hand-edited version strings anywhere in the diff.

@@ -71,9 +71,11 @@ digest form:
 The near-miss rows are the important ones: they are what proves the
 anchor is doing its job.
 
-### 3. `CHANGELOG.md` — one bullet under `[Unreleased]` → `### Added`
+### 3. `changelog.d/<PR number>-<short-slug>.md` — one fragment under `Added`
 
 ```markdown
+Added
+
 - **Infinity embeddings server runtime pattern** (#111).
   `michaelf34/infinity` (tag and digest forms) attributes as runtime
   `infinity`. Publisher-anchored at the image-name boundary, so

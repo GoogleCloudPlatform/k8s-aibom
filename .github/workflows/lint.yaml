@@ -34,6 +34,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+    - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      with:
+        go-version-file: go.mod
     - name: Set up Helm
       uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       with:
@@ -48,13 +51,19 @@ jobs:
       # A join that needs one inventory series per pod fails for every
       # model as soon as one pod names two (#451).
       run: make test-rules
-    - name: Released changelog sections are unchanged
-      # A PR written before a release and merged after it can land its
-      # entry inside the released section without a conflict (#418).
+    - name: Changelog fragments and released sections
+      # Released sections must match their tag (#418), fragments must carry
+      # a valid section, and non-release PRs must not edit CHANGELOG.md (#440).
+      env:
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       run: |
         git fetch --quiet --depth=1 origin "refs/tags/v*:refs/tags/v*"
+        if [ -n "$PR_BASE_SHA" ]; then
+          git fetch --quiet --depth=1 origin "$PR_BASE_SHA"
+        fi
         hack/verify-changelog-released_test.sh
-        make verify-changelog
+        go test -race ./hack/changelog/...
+        make verify-changelog CHANGELOG_BASE_REF="$PR_BASE_SHA"
 
   olm-bundle:
     runs-on: ubuntu-latest
