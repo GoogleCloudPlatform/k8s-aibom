@@ -12,6 +12,15 @@ All notable changes to k8s-aibom are documented here. The format follows
   from `ClusterPolicy` to CEL-based `ValidatingPolicy` and documented
   the read permissions needed for background scans of AIBOMs.
 
+### KubeAI Model inventory
+
+- **KubeAI Models produce one AIBOM per Model** (#172, Design 008).
+  The lens reads declared engines, model URLs, and adapters, and uses only
+  directly owned engine Pods for image digests and Pod attribution. Declared
+  facts remain at scale-to-zero. Multiple aliases for the same URL share
+  one model component and one summary entry, with separate
+  `aibom_pod_info` series for each served name.
+
 ### One model component per name (v1.8.0)
 
 - **A model named by several sources is one `machine-learning-model`

@@ -45,12 +45,13 @@ import (
 // without a restart; the workloadKinds allowlist keeps precedence.
 
 const (
-	dgdCRDFile  = "nvidia.com_dynamographdeployments.yaml"
-	dcdCRDFile  = "nvidia.com_dynamocomponentdeployments.yaml"
-	lwsCRDFile  = "leaderworkerset.x-k8s.io_leaderworkersets.yaml"
-	nimCRDFile  = "apps.nvidia.com_nimservices.yaml"
-	isvcCRDFile = "serving.kserve.io_inferenceservices.yaml"
-	dsetCRDFile = "disaggregatedset.x-k8s.io_disaggregatedsets.yaml"
+	dgdCRDFile         = "nvidia.com_dynamographdeployments.yaml"
+	dcdCRDFile         = "nvidia.com_dynamocomponentdeployments.yaml"
+	lwsCRDFile         = "leaderworkerset.x-k8s.io_leaderworkersets.yaml"
+	nimCRDFile         = "apps.nvidia.com_nimservices.yaml"
+	isvcCRDFile        = "serving.kserve.io_inferenceservices.yaml"
+	dsetCRDFile        = "disaggregatedset.x-k8s.io_disaggregatedsets.yaml"
+	kubeAIModelCRDFile = "kubeai.org_models.yaml"
 
 	dgdCRDName = "dynamographdeployments.nvidia.com"
 	lwsCRDName = "leaderworkersets.leaderworkerset.x-k8s.io"
@@ -258,7 +259,7 @@ func TestIntegration_LateCRD_DynamoGraphDeploymentAfterStartup(t *testing.T) {
 // two in one group-version, start without a restart.
 func TestIntegration_LateCRD_NoCandidateCRDsAtStartup(t *testing.T) {
 	opts := envTestOptions{
-		omitExternalCRDs: []string{dgdCRDFile, dcdCRDFile, lwsCRDFile, nimCRDFile, isvcCRDFile, dsetCRDFile},
+		omitExternalCRDs: []string{dgdCRDFile, dcdCRDFile, lwsCRDFile, nimCRDFile, isvcCRDFile, dsetCRDFile, kubeAIModelCRDFile},
 		events:           true,
 	}
 	reads := observeCRDReads(&opts)

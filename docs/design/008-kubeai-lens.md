@@ -1,11 +1,7 @@
 # Design 008: KubeAI lens for Model workloads
 
-Status: Draft, 2026-12-03. Tracks [#172] and targets v1.8.0.
-
-The review window runs for one week from the opening of the design PR,
-per [`GOVERNANCE.md`] and [`VERSIONING.md`]. @ffais and @m4oc, please
-review [Pod ownership](#ownership-review). Implementation follows in a
-separate PR after acceptance.
+Status: Accepted in [#450] at the close of the one-week review window.
+Tracks [#172] and targets v1.8.0.
 
 ## Context
 
@@ -51,7 +47,7 @@ Report declared facts for the runtime, base model, and adapters. Use
 | Source | What to record |
 | --- | --- |
 | [`spec.engine`] | Runtime application. Use the mapped name below for the component and `k8s-aibom:runtime:name`. |
-| [`spec.url`] | Base model URL. Use the URL as the `machine-learning-model` identity, with existing output redaction. |
+| [`spec.url`] | Base model URL and source of the `machine-learning-model` identity, subject to the limits below. |
 | [`spec.adapters[i]`][adapter-spec] | Adapter URL and [served alias](#adapter-identity). The base model and adapters share a component when their URLs match. |
 | [`spec.image`] or owned Pods' [`server` containers] | Prefer the declared image. Otherwise use the images KubeAI selected for the Pods and coalesce identical references. |
 | Owned Pods' `status.containerStatuses[name=server].imageID` | Digest for the matching `server` image, with `pod_status` evidence. |
@@ -71,8 +67,9 @@ image reference has `image_reference` evidence.
 For vLLM, [KubeAI sets `--served-model-name` from `metadata.name`][vllm-args]
 and then appends `spec.args`. Record the Model name as the base model's
 `k8s-aibom:identity:servedModelName` when `spec.args` does not override
-that flag. With an override, record the effective alias only when it
-can be determined. Keep `spec.url` as the model identity.
+that flag. Treat hyphens and underscores in the flag name alike, including
+`--served_model_name`. When the flag occurs more than once, use the first
+alias from the last override if it can be determined.
 
 When `spec.image` is omitted, group the owned Pods by the exact `server`
 image reference in the Pod spec. Resolve each reference from its own
@@ -94,10 +91,19 @@ reference with unresolved digest confidence.
 
 #### Adapter identity
 
-Emit one `machine-learning-model` component per distinct URL across the
-base model and adapters. Pair each `spec.adapters[i].url` evidence locator
-with the [engine-side alias][engine-side adapter name] from
-`spec.adapters[i].name` on the same declaration.
+Group the base model and adapters by their full URLs. Emit one
+`machine-learning-model` component per retained URL, with existing output
+redaction. For URLs longer than 1,024 characters, use a stable `sha256:<hex>`
+identity derived from the full URL in the BOM, summary, and metrics.
+
+Consider the first 256 adapter declarations in order, including declarations
+that share a URL. The separate 256-component document limit gives the runtime,
+base model, and image evidence priority over adapter-only components. Record
+counts for omitted declarations and omitted components separately in the BOM.
+
+Pair each retained `spec.adapters[i].url` evidence locator with the
+[engine-side alias][engine-side adapter name] from `spec.adapters[i].name`
+on the same declaration.
 
 For an adapter-only URL, use the unnumbered `k8s-aibom:evidence:locator`
 and `k8s-aibom:identity:servedModelName` for the first declaration. If the
@@ -107,7 +113,7 @@ pairs `:1`, `:2`, and so on in `spec.adapters` declaration order. Use the
 same suffix for the locator and served name in each pair, following [#389]'s
 evidence indexing and the [property taxonomy].
 
-`status.summary.models` has one entry per distinct URL, with source
+`status.summary.models` has one entry per retained URL, with source
 `crd_field` and confidence `declared`. Its `servedName` comes from the
 component's unnumbered served name when known. A base model and two
 adapters with distinct URLs produce three entries. If the adapters share
@@ -125,8 +131,10 @@ lifecycle. Register the kind in the allowlist and apply the existing
 namespace opt-in. Grant `get`, `list` and `watch` on `models` in API
 group `kubeai.org` in the controller and Helm ClusterRoles.
 
-Use the existing Pod event path for additions, deletions and image status
-updates. Also reconcile on changes to the `server` container's Pod-spec
+Use the existing Pod event path for additions, deletions and image ID
+updates. Reconcile when the `server` container's status `image` changes,
+even if `imageID` stays the same, because the reported image affects digest
+matching. Also reconcile on changes to the `server` container's Pod-spec
 image or to the Pod's direct Model controller reference. For an ownership
 change, enqueue the Models identified by both the old and new references,
 where present, so a Model that loses a Pod drops its evidence and metrics.
@@ -323,9 +331,9 @@ reference is absent? The proposed rule excludes those Pods.
 [#172]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/172
 [#226]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/226
 [#389]: https://github.com/GoogleCloudPlatform/k8s-aibom/pull/389
+[#450]: https://github.com/GoogleCloudPlatform/k8s-aibom/pull/450#issuecomment-7627326407
 [#451]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/451
 [#452]: https://github.com/GoogleCloudPlatform/k8s-aibom/pull/452
-[`GOVERNANCE.md`]: ../../GOVERNANCE.md
 [`VERSIONING.md`]: ../../VERSIONING.md
 [Design 004]: 004-watch-isolation.md
 [Design 005]: 005-ownership-rollup.md
