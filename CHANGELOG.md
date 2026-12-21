@@ -8,6 +8,11 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Changed
 
+- **DisaggregatedSet descendant traversal** (#457, Design 012). The
+  ownership walk includes tracked DisaggregatedSets between a root and
+  their LeaderWorkerSets, StatefulSets, and Pods. This prepares the
+  LLMInferenceService lens to roll up that serving path without changing
+  existing documents on its own.
 - **Kyverno policy cookbook** (#473). Migrated both audit-only recipes
   from `ClusterPolicy` to CEL-based `ValidatingPolicy` and documented
   the read permissions needed for background scans of AIBOMs.
