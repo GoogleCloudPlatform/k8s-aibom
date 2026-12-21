@@ -787,6 +787,31 @@ func TestInferenceConfig_DetectRuntime(t *testing.T) {
 		{"onerahmet/whisper:latest", ""},
 		{"otheruser/openai-whisper-asr-webservice:latest", ""},
 		{"ghcr.io/ahmetoner/whisper-asr-webservice:latest", ""},
+
+		// MLServer — publisher-anchored Docker Hub image and the
+		// publisher's own certified copy on Quay. Release, -slim,
+		// per-runtime, both rc forms, the bare name and digest forms
+		// match; name-prefix, other seldonio/* images, other users,
+		// other registries and other redhat-isv-containers repositories
+		// do not.
+		{"seldonio/mlserver", "mlserver"},
+		{"seldonio/mlserver:1.7.1", "mlserver"},
+		{"seldonio/mlserver:1.7.1-slim", "mlserver"},
+		{"seldonio/mlserver:1.7.1-sklearn", "mlserver"},
+		{"seldonio/mlserver:1.7.1-huggingface", "mlserver"},
+		{"seldonio/mlserver:1.7.2-rc1", "mlserver"},
+		{"seldonio/mlserver:1.7.1.rc1-xgboost", "mlserver"},
+		{"seldonio/mlserver@" + testFullDigest, "mlserver"},
+		{"quay.io/redhat-isv-containers/63566bb9822ce8cef9ba27fc:1.7.1", "mlserver"},
+		{"quay.io/redhat-isv-containers/63566bb9822ce8cef9ba27fc:1.7.1-slim", "mlserver"},
+		{"quay.io/redhat-isv-containers/63566bb9822ce8cef9ba27fc@" + testFullDigest, "mlserver"},
+		{"seldonio/mlserver-extra:1", ""},
+		{"seldonio/seldon-core-operator:1.18.2", ""},
+		{"otheruser/mlserver:1.7.1", ""},
+		{"ghcr.io/seldonio/mlserver:1.7.1", ""},
+		{"quay.io/seldonio/mlserver:1.7.1", ""},
+		{"quay.io/redhat-isv-containers/63566bb9822ce8cef9ba27fc-extra:1.7.1", ""},
+		{"quay.io/redhat-isv-containers/5f9b0e5d6b1c3a2f4e8d7c61:1.7.1", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.image, func(t *testing.T) {
@@ -830,6 +855,7 @@ func TestInferenceConfig_DetectRuntime_DockerHubPrefix(t *testing.T) {
 		"kserve/paddleserver:v0.21.0",
 		"kserve/pmmlserver:v0.21.0",
 		"onerahmet/openai-whisper-asr-webservice:v1.10.0",
+		"seldonio/mlserver:1.7.1",
 	}
 	for _, img := range hubImages {
 		wantRuntime, wantPattern := cfg.DetectRuntime(img)
