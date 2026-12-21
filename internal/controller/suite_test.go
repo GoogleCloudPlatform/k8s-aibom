@@ -282,6 +282,8 @@ func startManager(t *testing.T, env *envTestEnv, opts envTestOptions) {
 	lwsBase.Scraper = scraper.NewLeaderWorkerSetScraper(nil)
 	dsetBase := inferenceBase
 	dsetBase.Scraper = scraper.NewDisaggregatedSetScraper(nil)
+	kubeAIBase := inferenceBase
+	kubeAIBase.Scraper = scraper.NewKubeAIModelScraper()
 
 	if err := (&DeploymentReconciler{WorkloadReconciler: inferenceBase}).SetupWithManager(mgr); err != nil {
 		t.Fatalf("SetupWithManager DeploymentReconciler: %v", err)
@@ -327,6 +329,7 @@ func startManager(t *testing.T, env *envTestEnv, opts envTestOptions) {
 		(&NIMServiceReconciler{WorkloadReconciler: nimBase}).Watch(),
 		(&LeaderWorkerSetReconciler{WorkloadReconciler: lwsBase}).Watch(),
 		(&DisaggregatedSetReconciler{WorkloadReconciler: dsetBase}).Watch(),
+		(&KubeAIModelReconciler{WorkloadReconciler: kubeAIBase}).Watch(),
 		pools.Watch(),
 	}, tune); err != nil {
 		t.Fatalf("RegisterThirdPartyWatches: %v", err)

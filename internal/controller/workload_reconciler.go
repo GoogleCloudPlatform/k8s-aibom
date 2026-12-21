@@ -100,8 +100,10 @@ type WorkloadReconciler struct {
 	// view's fan-out on recovery made that race easy to hit. The map is
 	// consulted after the status hash, only ever prevents a repeat of a
 	// document this process already emitted, is cleared when a sink
-	// fails (so the retry contract holds) or the AIBOM is deleted, and is
-	// empty after a restart, so the status stays the durable record.
+	// fails (so the retry contract holds), when the document is
+	// truncated (so it is delivered once the configuration allows) or
+	// when the AIBOM is deleted, and is empty after a restart, so the
+	// status stays the durable record.
 	// A pointer, created on first use, because tests and cmd/manager
 	// build reconcilers as struct literals and copy them.
 	emitted *emittedHashes
@@ -117,6 +119,8 @@ type WorkloadReconciler struct {
 	//
 	// MUST NOT be nil. cmd/manager seeds the Store with DefaultSnapshot
 	// at boot; the AIBOMControllerConfigReconciler hot-reloads it.
+	// Reconciles wait for its first load (Store.WaitLoaded), so the
+	// seed is never used for a workload.
 	ConfigStore *config.Store
 
 	// ControllerName and ControllerVersion are stamped into BOM metadata
@@ -158,6 +162,10 @@ type WorkloadReconciler struct {
 type WorkloadReconcileRequest struct {
 	// Workload is the scraper-input view of this workload.
 	Workload scraper.Workload
+
+	// ListPods loads Pod evidence after discovery gating for kinds that
+	// must fail the reconcile when a Pod list fails.
+	ListPods func(context.Context) ([]corev1.Pod, error)
 
 	// AIBOMName is the metadata.name of the AIBOM CR for this
 	// workload. Convention: lowercase(kind) + "-" + workload-name
@@ -210,6 +218,17 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 	ctx, cancel := context.WithTimeout(ctx, DefaultReconcileTimeout)
 	defer cancel()
 	logger := log.FromContext(ctx)
+
+	// The workload controllers start together with the config
+	// controller, so on startup the Store may still hold compiled
+	// defaults. Nothing may be emitted, recorded or deleted on those.
+	// A config that cannot be read is one fault, reported by the config
+	// reconciler, so the workload comes back later without an error.
+	waitCtx, waitCancel := context.WithTimeout(ctx, ConfigLoadWait)
+	defer waitCancel()
+	if err := r.ConfigStore.WaitLoaded(waitCtx); err != nil {
+		return ctrl.Result{RequeueAfter: ConfigLoadRequeueAfter}, nil
+	}
 
 	// Load-once: every config-driven decision in this reconcile uses
 	// the same Snapshot pointer. Hot-reload via the
@@ -271,6 +290,13 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 	// stateless w.r.t. config; the load-once invariant is structurally
 	// enforced because the *InferenceConfig flows through Scrape and
 	// into every extraction helper as a parameter.
+	if req.ListPods != nil {
+		pods, err := req.ListPods(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		req.Workload.Pods = pods
+	}
 	inputs, err := r.Scraper.Scrape(ctx, req.Workload, snap.Patterns)
 	if err != nil {
 		r.persistFailureStatus(ctx, req, "ScrapeFailed", fmt.Sprintf("scrape failed: %v", err))
@@ -367,8 +393,11 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		return ctrl.Result{}, fmt.Errorf("hash inputs: %w", err)
 	}
 	if existingErr == nil {
-		// Dedup fast path: input hash matches the previously-emitted BOM's hash.
-		if existing.Status.InputHash != "" && existing.Status.InputHash == inputHash {
+		// Dedup fast path: input hash matches the previously-emitted BOM's
+		// hash, and the document is not a truncated one the current
+		// configuration could now deliver.
+		if existing.Status.InputHash != "" && existing.Status.InputHash == inputHash &&
+			!truncatedDocumentDeliverable(existing.Status.BOMDocument, snap) {
 			logger.V(1).Info("BOM inputs unchanged since last reconcile, skipping emit",
 				"workload_namespace", req.Workload.Namespace,
 				"workload_name", req.Workload.Name,
@@ -388,7 +417,7 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 			if skipFastPathStatusTouch(&existing.Status, &next) {
 				// The status write is skipped, but the pod set may have
 				// changed: keep the identity series (Design 011) current.
-				metrics.SetWorkloadInfo(aibomKey.String(), existing.Status.Summary, ownedPodNames(req.Workload.Pods))
+				publishWorkloadInfo(aibomKey, existing.Status.Summary, req.Workload.Pods, inputs)
 				return ctrl.Result{}, nil
 			}
 			existing.Status = next
@@ -401,7 +430,7 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 			}
 			// The document is unchanged but the pod set may not be
 			// (Design 011): refresh the identity series every reconcile.
-			metrics.SetWorkloadInfo(aibomKey.String(), existing.Status.Summary, ownedPodNames(req.Workload.Pods))
+			publishWorkloadInfo(aibomKey, existing.Status.Summary, req.Workload.Pods, inputs)
 			return ctrl.Result{}, nil
 		}
 		// Stale cache: this process already emitted exactly this document
@@ -445,7 +474,13 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// collapses any timer a concurrent reconcile scheduled (the
 		// workqueue keeps one entry per item) — which is exactly how
 		// a sink retry was being lost.
-		if existing.Status.LastReconciled == nil {
+		// Model replacements can inherit a pending AIBOM. After the owner
+		// update succeeds but a status write fails, its current owner ref
+		// cannot distinguish a failed write from a cache delay. The emitted
+		// hash above already handles successful writes awaiting cache sync.
+		// See TestIntegration_KubeAIReconcileFailuresAndRestart, subtest
+		// "replacement retries after owner update".
+		if existing.Status.LastReconciled == nil && req.Workload.Kind != scraper.KubeAIModelKind {
 			logger.V(1).Info("AIBOM Status not yet populated by prior reconcile, deferring briefly",
 				"workload_namespace", req.Workload.Namespace,
 				"workload_name", req.Workload.Name,
@@ -537,8 +572,11 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 	}
 	r.Pools.wrote(aibom)
 	r.Pools.remember(aibom, pools)
-	metrics.SetWorkloadInfo(aibomKey.String(), aibom.Status.Summary, ownedPodNames(req.Workload.Pods))
-	if sinkFailed {
+	publishWorkloadInfo(aibomKey, aibom.Status.Summary, req.Workload.Pods, inputs)
+	if sinkFailed || (aibom.Status.BOMDocument != nil && aibom.Status.BOMDocument.Truncated) {
+		// A truncated document was delivered nowhere: a later reconcile
+		// under a configuration that can deliver it must not be taken
+		// for a stale cache (see truncatedDocumentDeliverable).
 		r.emittedStore().forget(aibomKey)
 	} else {
 		r.emittedStore().record(aibomKey, inputHash)
@@ -551,6 +589,26 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		return ctrl.Result{RequeueAfter: SinkRetryRequeueAfter}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// truncatedDocumentDeliverable reports whether ref is a truncated
+// document, one delivered nowhere, that the configuration in snap would
+// deliver: it fits under the inline threshold, or an external sink is
+// configured. The input hash covers what the document says, not where
+// it goes, so without this check the dedup fast path keeps such a
+// document truncated after the operator adds the sink its truncation
+// reason asks for, or raises the threshold, until the workload's inputs
+// next change. A document truncated while a sink was failing never
+// reaches the fast path: its input hash is not persisted.
+func truncatedDocumentDeliverable(ref *aibomv1beta1.BOMDocumentRef, snap *config.Snapshot) bool {
+	if ref == nil || !ref.Truncated || snap == nil {
+		return false
+	}
+	threshold := snap.InlineThreshold
+	if threshold <= 0 {
+		threshold = DefaultInlineThresholdBytes // as BuildStatus does
+	}
+	return ref.Size <= threshold || len(snap.ExternalSinks) > 0
 }
 
 // emittedBefore reports whether this process already emitted a document
@@ -628,7 +686,7 @@ const reasonExtractionErrorsPersistent = "ExtractionErrorsPersistent"
 // are not part of the input hash, so a workload whose unchanged spec
 // keeps producing the same errors takes the fast path from its second
 // reconcile on and must still be counted there. The fast path keeps the
-// previous conditions, so a Stale this function set is cleared here
+// previous Stale condition, so one this function set is cleared here
 // once the errors are gone.
 func recordExtractionErrors(status *aibomv1beta1.AIBOMStatus, prev int32, errs []error, threshold int32) {
 	if threshold <= 0 {
@@ -1059,8 +1117,15 @@ func (r *WorkloadReconciler) EnqueueWorkloadForPod(targetKind string) handler.Ma
 	}
 }
 
-// ownedPodNames lists the names of the pods a reconcile gathered for the
-// workload, the pod set the identity series (Design 011) describe.
+func publishWorkloadInfo(key types.NamespacedName, summary *aibomv1beta1.AIBOMSummary, pods []corev1.Pod, inputs *scraper.BOMInputs) {
+	var aliases map[string][]string
+	if len(pods) != 0 {
+		aliases = bom.IndexedServedModelNames(inputs.Components)
+	}
+	metrics.SetWorkloadInfoWithAliases(key.String(), summary, ownedPodNames(pods), aliases)
+}
+
+// ownedPodNames lists the names of the Pods described by the identity series.
 func ownedPodNames(pods []corev1.Pod) []string {
 	out := make([]string, 0, len(pods))
 	for i := range pods {

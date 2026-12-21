@@ -29,7 +29,7 @@ k8s-aibom produces that evidence as a side effect of normal cluster operation. I
 
 k8s-aibom recognizes workload kinds across the AI lifecycle and applies category-specific scrapers to extract relevant attributes.
 
-**Inference services.** Deployments, StatefulSets, DaemonSets, KServe `InferenceService`, NVIDIA Dynamo `DynamoGraphDeployment` (and standalone `DynamoComponentDeployment`), NVIDIA NIM Operator `NIMService`, `LeaderWorkerSet` and llm-d's `DisaggregatedSet` resources serving model inference. One workload, one AIBOM: workloads an operator materializes under one of these (a Dynamo graph's component Deployments, an LWS's StatefulSets, a DisaggregatedSet's LeaderWorkerSets, a CronJob's Jobs) are rolled up into the owner's document rather than reported twice. The controller detects the serving runtime (vLLM, Hugging Face TGI, NVIDIA Triton, Ollama, Ray Serve, llm-d, SGLang, LMDeploy, HuggingFace TEI and the rest of the [default allowlist](internal/scraper/v1-runtime-patterns.yaml)), the container image and resolved digest, and the claimed model identity from container args, environment variables, mounted volume sources, or workload annotations.
+**Inference services.** Deployments, StatefulSets, DaemonSets, KServe `InferenceService`, NVIDIA Dynamo `DynamoGraphDeployment` (and standalone `DynamoComponentDeployment`), NVIDIA NIM Operator `NIMService`, `LeaderWorkerSet`, llm-d's `DisaggregatedSet`, and KubeAI `Model` resources serving model inference. One workload, one AIBOM: workloads an operator materializes under one of these (a Dynamo graph's component Deployments, an LWS's StatefulSets, a DisaggregatedSet's LeaderWorkerSets, a CronJob's Jobs) are rolled up into the owner's document rather than reported twice. The controller detects the serving runtime (vLLM, Hugging Face TGI, NVIDIA Triton, Ollama, Ray Serve, llm-d, SGLang, LMDeploy, HuggingFace TEI and the rest of the [default allowlist](internal/scraper/v1-runtime-patterns.yaml)), the container image and resolved digest, and the claimed model identity from container args, environment variables, mounted volume sources, or workload annotations. The KubeAI lens reads model identity and adapter aliases from the Model and image evidence from its directly owned Pods. See [Design 008](docs/design/008-kubeai-lens.md).
 
 **Agent stacks.** Workloads running agent frameworks, recognized by image (Langflow, Flowise, Chainlit, Haystack, LlamaIndex) or by environment variable (LangChain from the LangSmith tracing variables `LANGCHAIN_TRACING_V2` and `LANGCHAIN_API_KEY`, AutoGen, CrewAI, Haystack, DSPy, LlamaIndex). The controller records each framework by name, and the external LLM APIs the workload calls, from their API-key variables (OpenAI, Anthropic, Google Gemini, Cohere, Azure OpenAI); key values are never recorded. Framework versions are not extracted; the container components carry the image tags.
 
@@ -108,7 +108,7 @@ Releases publish a signed multi-arch image (linux/amd64, linux/arm64) with build
 
 ```bash
 helm install k8s-aibom oci://ghcr.io/googlecloudplatform/charts/k8s-aibom \
-  --version 1.7.0 \
+  --version 1.7.1 \
   --namespace k8s-aibom-system \
   --create-namespace
 ```
@@ -119,9 +119,9 @@ The chart carries the CRDs in its `crds/` directory, which Helm installs once an
 
 ```bash
 helm install k8s-aibom-crds oci://ghcr.io/googlecloudplatform/charts/k8s-aibom-crds \
-  --version 1.7.0 --namespace k8s-aibom-system --create-namespace
+  --version 1.7.1 --namespace k8s-aibom-system --create-namespace
 helm install k8s-aibom oci://ghcr.io/googlecloudplatform/charts/k8s-aibom \
-  --version 1.7.0 --namespace k8s-aibom-system
+  --version 1.7.1 --namespace k8s-aibom-system
 ```
 
 Both charts ship at the same version from the same release and are attested the same way. The main chart's `crds/` directory stays, so a single-chart install keeps working; Helm skips CRDs that already exist.
@@ -129,7 +129,7 @@ Both charts ship at the same version from the same release and are attested the 
 ### Install with kubectl
 
 ```bash
-kubectl apply -f https://github.com/GoogleCloudPlatform/k8s-aibom/releases/download/v1.7.0/install.yaml
+kubectl apply -f https://github.com/GoogleCloudPlatform/k8s-aibom/releases/download/v1.7.1/install.yaml
 ```
 
 Always install from a release asset; the `install.yaml` at the repo root is a development artifact.

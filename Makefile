@@ -20,7 +20,7 @@ SHELL := /usr/bin/env bash -o pipefail
 
 # Versions of generated/downloaded tools.
 CONTROLLER_GEN_VERSION ?= v0.22.0
-ENVTEST_VERSION         ?= release-0.24
+ENVTEST_VERSION         ?= release-0.25
 ENVTEST_K8S_VERSION     ?= 1.34.0
 # Same Helm as CI (docs/release-checklist.md, "Before tagging").
 HELM_VERSION            ?= v3.22.1
@@ -231,6 +231,13 @@ install.yaml: helm
 		grep -v "^---$$" $$file >> install.yaml; \
 	done
 	$(HELM) template k8s-aibom charts/k8s-aibom -n k8s-aibom-system >> install.yaml
+
+# Package one published install manifest for Operator Lifecycle Manager.
+OLM_INSTALL_MANIFEST ?=
+.PHONY: olm-bundle
+olm-bundle:
+	go run ./hack/olm-bundle -manifest "$(OLM_INSTALL_MANIFEST)" -version "$(VERSION)"
+
 .PHONY: image
 image:
 	docker build --build-arg VERSION=$(VERSION) -t $(IMG) .

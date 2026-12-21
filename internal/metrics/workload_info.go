@@ -17,6 +17,7 @@ limitations under the License.
 package metrics
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -45,7 +46,7 @@ var (
 	PodInfo = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "aibom_pod_info",
-			Help: "Model, runtime and workload category per pod owned by an AI workload; one series per pod per model, value always 1.",
+			Help: "Model, runtime and workload category per pod owned by an AI workload; one series per pod, model and served name, value always 1.",
 		},
 		[]string{"namespace", "pod", "workload_kind", "workload_name", "category", "runtime", "model", "served_model"},
 	)
@@ -69,6 +70,12 @@ var tracker = &infoTracker{
 // namespace/name) from its status summary and the names of the pods the
 // workload currently owns, replacing whatever was published before.
 func SetWorkloadInfo(key string, summary *aibomv1beta1.AIBOMSummary, pods []string) {
+	SetWorkloadInfoWithAliases(key, summary, pods, nil)
+}
+
+// SetWorkloadInfoWithAliases adds indexed served-model aliases to Pod
+// attribution. Workload series continue to follow the status summary.
+func SetWorkloadInfoWithAliases(key string, summary *aibomv1beta1.AIBOMSummary, pods []string, aliases map[string][]string) {
 	if summary == nil {
 		ForgetWorkloadInfo(key)
 		return
@@ -88,11 +95,17 @@ func SetWorkloadInfo(key string, summary *aibomv1beta1.AIBOMSummary, pods []stri
 			"category": summary.Workload.Category, "runtime": runtime, "runtime_version": version,
 			"model": m.Identity, "model_confidence": m.Confidence, "served_model": m.ServedName,
 		})
+		names := aliases[m.Identity]
+		if (m.ServedName != "" || len(names) == 0) && !slices.Contains(names, m.ServedName) {
+			names = append(slices.Clone(names), m.ServedName)
+		}
 		for _, pod := range pods {
-			p = append(p, prometheus.Labels{
-				"namespace": summary.Workload.Namespace, "pod": pod, "workload_kind": summary.Workload.Kind, "workload_name": summary.Workload.Name,
-				"category": summary.Workload.Category, "runtime": runtime, "model": m.Identity, "served_model": m.ServedName,
-			})
+			for _, name := range names {
+				p = append(p, prometheus.Labels{
+					"namespace": summary.Workload.Namespace, "pod": pod, "workload_kind": summary.Workload.Kind, "workload_name": summary.Workload.Name,
+					"category": summary.Workload.Category, "runtime": runtime, "model": m.Identity, "served_model": name,
+				})
+			}
 		}
 	}
 	tracker.mu.Lock()

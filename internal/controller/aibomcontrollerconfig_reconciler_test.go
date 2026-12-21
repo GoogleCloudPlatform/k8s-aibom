@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -40,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	aibomv1beta1 "github.com/GoogleCloudPlatform/k8s-aibom/api/v1beta1"
 	"github.com/GoogleCloudPlatform/k8s-aibom/internal/config"
@@ -704,5 +706,37 @@ func assertCondition(
 	}
 	if c.Reason != wantReason {
 		t.Errorf("condition %q Reason = %q, want %q", condType, c.Reason, wantReason)
+	}
+}
+
+// An unreadable configuration holds back every workload, so it is said
+// once, not once per workload or retry.
+func TestReconcile_UnreadConfig_LogsOnceAndWorkloadsRequeue(t *testing.T) {
+	store := config.NewPendingStore(config.DefaultSnapshot())
+	r := &AIBOMControllerConfigReconciler{
+		Loader:      &config.Loader{Client: &configFailingClient{}},
+		ConfigStore: store,
+	}
+	var lines []string
+	ctx := log.IntoContext(context.Background(), funcr.New(func(_, args string) {
+		lines = append(lines, args)
+	}, funcr.Options{}))
+	for range 3 {
+		if _, err := r.Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Name: config.DefaultConfigName},
+		}); err == nil {
+			t.Fatal("expected an error from the failing load")
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "has not been read yet") {
+		t.Errorf("log lines = %q, want one saying the configuration has not been read yet", lines)
+	}
+
+	oldWait := ConfigLoadWait
+	ConfigLoadWait = 20 * time.Millisecond
+	defer func() { ConfigLoadWait = oldWait }()
+	res, err := (&WorkloadReconciler{ConfigStore: store}).reconcileWorkload(context.Background(), WorkloadReconcileRequest{})
+	if err != nil || res.RequeueAfter != ConfigLoadRequeueAfter {
+		t.Errorf("workload reconcile = %+v, %v; want RequeueAfter %s and no error", res, err, ConfigLoadRequeueAfter)
 	}
 }

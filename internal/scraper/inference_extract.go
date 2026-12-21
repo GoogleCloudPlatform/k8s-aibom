@@ -239,61 +239,17 @@ func normalizeImageName(name string) string {
 // Returns one or two Components: always the container; optionally the
 // runtime application Component.
 func (s *InferenceSpecScraper) extractContainerComponentAt(specLocator string, c corev1.Container, init bool, idx int, pods []corev1.Pod, cfg *InferenceConfig) []Component {
-	name, tag, digestFromSpec := parseImageRef(c.Image)
-
 	containerLocatorBase := fmt.Sprintf("%s.containers[%d]", specLocator, idx)
 	if init {
 		containerLocatorBase = fmt.Sprintf("%s.initContainers[%d]", specLocator, idx)
 	}
-
-	digest, digestSource := digestFromSpec, SourceImageReference
-	digestLocator := containerLocatorBase + ".image"
-	if digest == "" {
-		digest, digestSource = resolveContainerDigest(c.Image, c.Name, pods, init)
-		if digestSource == SourcePodStatus {
-			digestLocator = "status.containerStatuses[name=" + c.Name + "].imageID"
-			if init {
-				digestLocator = "status.initContainerStatuses[name=" + c.Name + "].imageID"
-			}
-		}
-	}
-
-	comp := Component{
-		Type:    ComponentContainer,
-		Name:    TruncateString(name, MaxComponentNameLength),
-		Version: TruncateString(tag, MaxComponentNameLength),
-		Evidence: Evidence{
-			Source:  SourceImageReference,
-			Locator: digestLocator,
-		},
-		Properties: map[string]string{
-			"image.reference": c.Image,
-			"container.name":  c.Name,
-			"container.init":  boolStr(init),
-		},
-	}
-	// Image identity in the CycloneDX core model: a pkg:oci purl built
-	// from the reference as written and the resolved digest (empty when
-	// the digest is unknown; the purl then has no version).
-	comp.PURL = ociPURL(c.Image, digest)
-	if digest != "" {
-		comp.Hashes = map[string]string{"sha256": strings.TrimPrefix(digest, "sha256:")}
-		comp.Confidence = ConfidenceDeclared
-		if digestSource == SourcePodStatus {
-			comp.Evidence.Source = SourcePodStatus
-		}
-	} else {
-		// Per A1: do not fabricate a digest. Mark unresolved so auditors
-		// can see "not yet known" distinctly from "known".
-		comp.Confidence = ConfidenceUnresolved
-	}
-
-	result := []Component{comp}
+	result := []Component{containerImageComponent(c.Image, c.Name, containerLocatorBase+".image", init, pods)}
 
 	// Runtime detection. Per the runtime-version heuristic: pattern-matched
 	// runtime is always Inferred (not Declared), and the version is the
 	// image tag only if it is semver-shaped — otherwise empty.
 	if runtime, matched := cfg.DetectRuntime(c.Image); runtime != "" {
+		_, tag, _ := parseImageRef(c.Image)
 		runtimeVersion := ""
 		if looksSemverTag(tag) {
 			runtimeVersion = tag
@@ -315,8 +271,54 @@ func (s *InferenceSpecScraper) extractContainerComponentAt(specLocator string, c
 			},
 		})
 	}
-
 	return result
+}
+
+func containerImageComponent(image, containerName, locator string, init bool, pods []corev1.Pod) Component {
+	name, tag, digestFromSpec := parseImageRef(image)
+	digest, digestSource := digestFromSpec, SourceImageReference
+	digestLocator := locator
+	if digest == "" {
+		digest, digestSource = resolveContainerDigest(image, containerName, pods, init)
+		if digestSource == SourcePodStatus {
+			digestLocator = "status.containerStatuses[name=" + containerName + "].imageID"
+			if init {
+				digestLocator = "status.initContainerStatuses[name=" + containerName + "].imageID"
+			}
+		}
+	}
+
+	comp := Component{
+		Type:    ComponentContainer,
+		Name:    TruncateString(name, MaxComponentNameLength),
+		Version: TruncateString(tag, MaxComponentNameLength),
+		Evidence: Evidence{
+			Source:  SourceImageReference,
+			Locator: digestLocator,
+		},
+		Properties: map[string]string{
+			"image.reference": image,
+			"container.name":  containerName,
+			"container.init":  boolStr(init),
+		},
+	}
+	// Image identity in the CycloneDX core model: a pkg:oci purl built
+	// from the reference as written and the resolved digest (empty when
+	// the digest is unknown; the purl then has no version).
+	comp.PURL = ociPURL(image, digest)
+	if digest != "" {
+		comp.Hashes = map[string]string{"sha256": strings.TrimPrefix(digest, "sha256:")}
+		comp.Confidence = ConfidenceDeclared
+		if digestSource == SourcePodStatus {
+			comp.Evidence.Source = SourcePodStatus
+		}
+	} else {
+		// Per A1: do not fabricate a digest. Mark unresolved so auditors
+		// can see "not yet known" distinctly from "known".
+		comp.Confidence = ConfidenceUnresolved
+	}
+
+	return comp
 }
 
 // extractEnvVarModelsAt emits ML-model-class Components for env vars whose

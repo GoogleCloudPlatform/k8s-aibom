@@ -6,6 +6,21 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Kyverno policy cookbook** (#473). Migrated both audit-only recipes
+  from `ClusterPolicy` to CEL-based `ValidatingPolicy` and documented
+  the read permissions needed for background scans of AIBOMs.
+
+### KubeAI Model inventory
+
+- **KubeAI Models produce one AIBOM per Model** (#172, Design 008).
+  The lens reads declared engines, model URLs, and adapters, and uses only
+  directly owned engine Pods for image digests and Pod attribution. Declared
+  facts remain at scale-to-zero. Multiple aliases for the same URL share
+  one model component and one summary entry, with separate
+  `aibom_pod_info` series for each served name.
+
 ### One model component per name (v1.8.0)
 
 - **A model named by several sources is one `machine-learning-model`
@@ -96,6 +111,10 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Added
 
+- **Operator Lifecycle Manager bundle** (#345). Generate a catalog bundle
+  from a published release's install manifest. The bundle carries both CRDs
+  and the digest-pinned controller with the published deployment settings.
+
 - **The chart's install notes ask adopters to say so.** The project
   collects no usage data; `helm install` and `helm upgrade` now end with
   a pointer to `ADOPTERS.md`, which also accepts an issue in place of a
@@ -130,6 +149,47 @@ All notable changes to k8s-aibom are documented here. The format follows
   bug report template (#404).
 
 ### Fixed
+
+- **AIBOMs can be created on clusters that enforce owner-reference
+  permissions (OpenShift).** Every reconciler wrote the AIBOM's owner
+  reference with `blockOwnerDeletion: true`, the library default. Where
+  the `OwnerReferencesPermissionEnforcement` admission plugin is enabled,
+  which OpenShift does by default and upstream Kubernetes does not
+  (none of the GKE runs in `docs/evidence` meet it), setting that field
+  requires `update` on the owner's
+  `finalizers` subresource. The controller only reads workloads, so the
+  API server refused every AIBOM create with "cannot set
+  blockOwnerDeletion if an ownerReference refers to a resource you can't
+  set finalizers on" and nothing was inventoried. The reference is now
+  written with `blockOwnerDeletion: false`. The AIBOM is still
+  garbage-collected with its workload; the only difference is that a
+  foreground deletion of the workload no longer waits for the AIBOM,
+  which the inventory should never have made it do. No new permission is
+  needed. An existing AIBOM keeps its old reference until its next full
+  write, when the workload's inputs change; a status-only refresh of an
+  unchanged workload does not touch it, and that is harmless, since the
+  admission rule applies only when the field is set.
+  All releases up to 1.7.1 are affected on such clusters.
+
+- **`Ready` returns to `True` once a workload reconciles again after a
+  failure.** A failed scrape or BOM build sets `Ready=False`. If the
+  next good reconcile found the inputs unchanged it took the dedup fast
+  path, which kept the old conditions, so the AIBOM read `ScrapeFailed`
+  or `BuildFailed` until the workload's inputs changed.
+
+- **A truncated document is delivered once the configuration can
+  deliver it.** A document over `inlineThresholdBytes` with no external
+  sink configured is truncated, and its `truncationReason` says to
+  configure a GCS or webhook sink. Doing that, or raising the
+  threshold, changed nothing for the workload: the input hash covers
+  what the document says, not where it goes, so every later reconcile
+  took the dedup fast path and kept the truncated status, with no sink
+  emit, until the workload's inputs changed. A reconcile now rebuilds a
+  truncated document when the configuration in force can deliver it (it
+  fits under the threshold, or an external sink is configured), and
+  takes the fast path again once it is delivered. As for other
+  configuration fields, the change applies on each workload's next
+  reconcile; nothing is re-enqueued.
 
 - **The per-model recording rules and dashboard work when a pod has
   more than one model entry** (#451). `aibom_pod_info` has one series
@@ -213,10 +273,11 @@ All notable changes to k8s-aibom are documented here. The format follows
   controller-runtime v0.24's default priority queue can deadlock while a
   controller stops (kubernetes-sigs/controller-runtime#3540, fixed in
   v0.25.0), which delays process exit until the manager's grace period
-  on a rollout or node drain. Controllers use the classic workqueue until
-  the dependency is bumped (#417). Reconcile behaviour is unchanged; only
-  the queue's start-up ordering of the initial list differs. The same
-  deadlock made the envtest suite fail intermittently in CI.
+  on a rollout or node drain. controller-runtime is now v0.25.3, with
+  k8s.io/api, apimachinery and client-go at v0.37.0, and the controllers
+  use its default priority queue again (#417). Reconcile behaviour is
+  unchanged. The same deadlock made the envtest suite fail
+  intermittently in CI.
 
 - **Repeated pod events on an unchanged workload refresh AIBOM status at
   most once every five minutes** (#409). In a fake-client test with one
@@ -225,15 +286,6 @@ All notable changes to k8s-aibom are documented here. The format follows
   generation and extraction-error updates are still written immediately.
 
 - Show namespace-specific guidance when `kubectl aibom summary` finds no AIBOMs (#403).
-
-- **The release workflow fails where a chart push fails.** `helm push`
-  was piped through `tee` without `pipefail`, so a registry error left
-  the step green with an empty digest and the release stopped one step
-  later with an unrelated-looking attestation error (the first v1.7.0
-  attempt). Chart pushes now go through `hack/release/push-chart.sh`:
-  up to four attempts, and a non-zero exit when the push fails or prints
-  no digest. The release dry-run exercises the script's paths against a
-  stub. No change to published artefacts.
 
 - **`aibom_workloads_total` is now set (#398).** The gauge was registered
   but never written, so it had no series. The leader now recounts the
@@ -270,6 +322,53 @@ All notable changes to k8s-aibom are documented here. The format follows
   (`spec.components: not a list; skipped`,
   `spec.predictor.model.storageUri: not a string (int64); skipped`) and
   the rest of the CR is still read.
+
+- **Workloads are no longer reconciled before the configuration is
+  loaded.** The workload controllers start together with the one that
+  reads `AIBOMControllerConfig`, so at every controller start the
+  workloads already in the cluster were reconciled on the compiled
+  defaults, which have no sink, the default namespace selector and the
+  built-in runtime patterns. With a sink configured, a new or changed
+  workload was recorded as `Synced=True` / `CRDStatusOnly` and, its
+  input hash being unchanged from then on, never sent to the sink. With
+  a custom `namespaceSelector`, workloads were skipped until their next
+  event and existing AIBOMs could be deleted and created again. Workload
+  reconciles now wait until the configuration has been read once (an
+  absent or invalid CR counts; both run on the defaults as before).
+  Until then nothing is recorded: if no AIBOMs appear after a start,
+  look in the controller log for "AIBOMControllerConfig has not been
+  read yet", which carries the reason.
+  Documents an earlier version recorded without the sink are not sent
+  by the upgrade; deleting such an AIBOM makes the controller create and
+  send it again.
+
+## [1.7.1] - 2026-12-14 (security PATCH)
+
+### Security
+
+- **Built with Go 1.26.12 and `golang.org/x/net` v0.64.0.** Go 1.26.12
+  fixes several `net/http` and `mime/multipart` issues (GO-2026-7052,
+  GO-2026-7051, GO-2026-7049, GO-2026-7039, GO-2026-7037), and
+  `govulncheck` reported call paths to them from the webhook and GCS
+  sinks and from `kubectl aibom`. They are resource-exhaustion and
+  proxy connection-reuse issues in HTTP handling; the controller makes
+  outbound requests only to the API server, to sinks the operator
+  configures and to Sigstore services when verification is enabled.
+  The root and `verifier` modules move to the `go 1.26.12` directive;
+  `golang.org/x/crypto`, `x/sys`, `x/text`, `x/term`, `x/sync` and
+  `x/mod` move with `x/net`. `govulncheck` is clean on both modules.
+  No change to the controller's behaviour, the CRDs, the chart values,
+  the ClusterRole or the emitted document: upgrading from 1.7.0 is an
+  image and chart version bump only.
+
+### Fixed
+
+- **Release workflow: chart pushes retry and fail closed** (#423). A
+  registry error during a chart push no longer passes silently; the
+  push is retried and the release stops if it does not succeed. This
+  is the fix made on `main` after the v1.7.0 publication needed a
+  second attempt. It changes how the release is produced, not what is
+  in it.
 
 ## [1.7.0] - 2026-11-24
 

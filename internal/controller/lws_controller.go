@@ -24,7 +24,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	aibomv1beta1 "github.com/GoogleCloudPlatform/k8s-aibom/api/v1beta1"
@@ -81,7 +80,7 @@ func (r *LeaderWorkerSetReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		Workload:  workload,
 		AIBOMName: AIBOMNameForWorkload("leaderworkerset.x-k8s.io", "LeaderWorkerSet", u.GetName()),
 		SetOwnerReference: func(a *aibomv1beta1.AIBOM) error {
-			return controllerutil.SetControllerReference(u, a, r.Scheme)
+			return setAIBOMOwner(u, a, r.Scheme)
 		},
 		BOMBuildOptions: bom.BuildOptions{
 			WorkloadKind:      "LeaderWorkerSet",

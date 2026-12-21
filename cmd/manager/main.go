@@ -137,8 +137,6 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "k8s-aibom.aibom.k8saibom.dev",
-		// Classic workqueue until controller-runtime v0.25 (#417).
-		Controller: controller.ManagerControllerOptions(),
 	})
 	if err != nil {
 		log.Error(err, "unable to construct manager")
@@ -209,8 +207,9 @@ func main() {
 
 	// Construct the ConfigStore with compiled-in defaults. The
 	// AIBOMControllerConfigReconciler hot-reloads it when the CR is
-	// applied / changed / deleted.
-	configStore := config.NewStore(config.DefaultSnapshot())
+	// applied / changed / deleted. Pending: the workload reconcilers
+	// wait for its first load instead of running on the defaults.
+	configStore := config.NewPendingStore(config.DefaultSnapshot())
 	if logLevelFlagSet {
 		log.Info("--zap-log-level is set; spec.logging.level of AIBOMControllerConfig is ignored")
 	} else {
@@ -349,6 +348,8 @@ func main() {
 	// per role, with role-rooted locators (Design 007 §1).
 	dsetBase := inferenceBase
 	dsetBase.Scraper = scraper.NewDisaggregatedSetScraper(sigVerifier)
+	kubeAIBase := inferenceBase
+	kubeAIBase.Scraper = scraper.NewKubeAIModelScraper()
 
 	// Design 011: forget a deleted AIBOM's identity series when the
 	// workload reconcilers never see the deletion (owner GC).
@@ -396,6 +397,7 @@ func main() {
 			(&controller.NIMServiceReconciler{WorkloadReconciler: nimBase}).Watch(),
 			(&controller.LeaderWorkerSetReconciler{WorkloadReconciler: lwsBase}).Watch(),
 			(&controller.DisaggregatedSetReconciler{WorkloadReconciler: dsetBase}).Watch(),
+			(&controller.KubeAIModelReconciler{WorkloadReconciler: kubeAIBase}).Watch(),
 			pools.Watch(),
 		}, nil); err != nil {
 		log.Error(err, "unable to set up third-party watches")

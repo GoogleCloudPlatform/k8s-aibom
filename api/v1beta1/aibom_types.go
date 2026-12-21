@@ -252,10 +252,10 @@ type ModelSummary struct {
 	// (see Signed). Never "unresolved" — unresolved attributes are not
 	// summarized.
 	Confidence string `json:"confidence,omitempty"`
-	// ServedName is the alias the serving engine was told to publish the
-	// model under (vLLM --served-model-name), when the container args set
-	// one; the name the engine's own metrics carry as model_name. Empty
-	// when the args set no alias.
+	// ServedName is the primary alias reported by the serving engine,
+	// from container args (vLLM --served-model-name) or a workload CRD
+	// such as KubeAI Model. Empty when no primary alias is known.
+	// Additional aliases, when present, are recorded in the BOM document.
 	// +optional
 	ServedName string `json:"servedName,omitempty"`
 	// Signed encodes signature presence and verification. One of
