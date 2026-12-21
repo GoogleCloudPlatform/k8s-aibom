@@ -62,6 +62,9 @@ without a hash and with `unresolved` confidence. Because the container's
 presence is observed but its image is written in a Pod spec, use `inferred`
 confidence for a resolved observed-only image, distinct from a declared
 template container's `declared` confidence.
+Observed-only container components do not change the document-level
+`k8s-aibom:confidence`: its aggregation considers runtime and model
+components, not container components.
 
 Use `k8s-aibom:evidence:source=pod_observed` and a name-keyed locator
 `pods[*].spec.containers[name=<name>]` or
@@ -69,23 +72,28 @@ Use `k8s-aibom:evidence:source=pod_observed` and a name-keyed locator
 Pod names and UIDs must not enter the document. Add
 `k8s-aibom:container:inTemplate=false` and
 `k8s-aibom:container:observedIn=all|some` to each such component. For each
-exact fact, `all` means it appears in every eligible, non-deleting owned Pod;
-`some` means it appears in at least one but not all. A Pod contributes once
-to the coverage decision. A missing template or incomplete Pod read makes
-the observation incomplete rather than reducing its denominator. Declared
-components gain neither property, preserving their bytes. Existing
-`pod_status` evidence continues to mean a digest read for a declared
-component; the new source tells readers that the *container itself* was
-found in a Pod.
+exact fact, the denominator is every UID-verified owned Pod in the workload's
+ownership closure without a deletion timestamp, including pending Pods and
+Pods without a status digest. `all` means the fact appears in every Pod in
+that denominator; `some` means it appears in at least one but not all. Each
+Pod contributes once to the coverage decision. If any Pod's nearest template
+cannot be read, or the Pod read is incomplete, the entire observation is
+incomplete: retain the previous complete observation and retry rather than
+excluding that Pod or reducing the denominator. Declared components gain
+neither property, preserving their bytes. Existing `pod_status` evidence
+continues to mean a digest read for a declared component; the new source
+tells readers that the *container itself* was found in a Pod.
 
 The document also gets `k8s-aibom:observation:podContainers` on metadata,
 with `no_pods`, `none_injected`, or `observed` as its value. `no_pods` means
-a successful owned-Pod read found zero eligible Pods. `none_injected` means
-there were Pods and all their regular and init containers matched their
-templates. This property appears only with the opt-in enabled. A failed or
-incomplete read never asserts either negative state; retain the last
-published document and retry. A newly opted-in workload with an incomplete
-read waits to publish observed-container facts.
+a successful owned-Pod read found zero Pods in that denominator.
+`none_injected` means there were Pods and all their regular and init
+containers matched their templates. `observed` means the read was complete
+and at least one observed-only container was emitted. This property appears
+only when the opt-in is enabled. On a failed or incomplete read, retain the
+last published document and retry without asserting a negative state. A newly
+opted-in workload with an incomplete read waits to publish observed-container
+facts.
 
 ## Determinism, updates, and cost
 
