@@ -14,7 +14,8 @@
 # limitations under the License.
 
 # What a CI gate reads from a k8s-aibom document that carries a lineage
-# decision record (mapping exercise for RedHatResearch/aibom-security#78).
+# decision record (mapping exercise for RedHatResearch/aibom-security#78,
+# against the record pack in that repository's pull request 100).
 #
 #   gate.sh <document.cdx.json> <model-name> [now, RFC 3339]
 #
@@ -22,8 +23,10 @@
 # A document that states one of the facts below twice with different values
 # is held before anything else is read.
 # It reads properties and the component hash only. It does not check the
-# record's schema, id or signature again: the controller that wrote the
-# document did, and says what it found in lineage:issuer:status.
+# record's schema, id or signature again, and it does not recompute the
+# outcome from the score: the controller that wrote the document did, and
+# says what it found in lineage:issuer:status. A gate that needs more
+# resolves the two records the document references.
 set -euo pipefail
 doc=$1; model=$2; now=${3:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 
@@ -48,26 +51,37 @@ conflict=$(jq -r --arg m "$model" \
 
 record=$(read_prop k8s-aibom:lineage:record)
 [ -n "$record" ] || hold "no lineage record for $model"
+short=${record#sha256:}; short=${short:0:12}
 
-# 1. Is the record about what is running? Only a digest binding says so.
-[ "$(read_prop k8s-aibom:lineage:binding)" = "digest" ] || hold "record is associated by name only; nothing binds it to the running model"
-hash=$(jq -r --arg m "$model" '[.components[] | select(.type=="machine-learning-model" and .name==$m) | .hashes[]? | select(.alg=="SHA-256") | .content] | first // ""' "$doc")
-[ "sha256:$hash" = "$(read_prop k8s-aibom:lineage:subject)" ] || hold "record subject does not equal the model's verified content digest"
-[ "$(read_prop k8s-aibom:security:signing:status)" = "verified" ] || hold "the model's content digest is not from a verified signature"
+# 1. Is the record about what is running? The lineage contract binds on the
+# file manifest (rep:manifest). A model-signing root digest is a different
+# construction and is never compared with it, and a name binds nothing.
+case "$(read_prop k8s-aibom:lineage:binding)" in
+  manifest) ;;
+  oms-root) hold "unbound: the model has a verified model-signing root digest but no file manifest; the record's tested subject is a rep:manifest digest and the two are not comparable" ;;
+  *)        hold "unbound: record is associated by name only; nothing binds it to the running model" ;;
+esac
+[ "$(read_prop k8s-aibom:lineage:subject:type)" = "rep:manifest" ] || hold "unbound: record subject is not a rep:manifest digest"
+[ "$(read_prop k8s-aibom:security:signing:status)" = "verified" ] || hold "unbound: the model's file manifest is not from a verified signature"
+deployed=$(read_prop k8s-aibom:lineage:deployed:manifest)
+[ -n "$deployed" ] && [ "$deployed" = "$(read_prop k8s-aibom:lineage:subject)" ] || hold "unbound: the running model's file manifest does not equal the record's tested manifest"
 
 # 2. Is the issuer one this cluster admits?
 [ "$(read_prop k8s-aibom:lineage:issuer:status)" = "verified" ] || hold "record issuer not verified against a trust root"
 
 # 3. Is the record live?
-[ "$(read_prop k8s-aibom:lineage:status)" = "recorded" ] || hold "decision status is $(read_prop k8s-aibom:lineage:status)"
+[ "$(read_prop k8s-aibom:lineage:state)" = "active" ] || hold "record state is $(read_prop k8s-aibom:lineage:state)"
 expires=$(read_prop k8s-aibom:lineage:expires)
 if [ -n "$expires" ] && [[ "$now" > "$expires" ]]; then hold "record expired at $expires"; fi
 
 # 4. Only now does the outcome decide.
+relation=$(read_prop k8s-aibom:lineage:relation); relation=${relation##* }
+coverage=$(read_prop k8s-aibom:lineage:coverage)
+score=$(read_prop k8s-aibom:lineage:score)
 case "$(read_prop k8s-aibom:lineage:outcome)" in
-  satisfied)    echo "pass: $(read_prop k8s-aibom:lineage:relation) satisfied (record ${record:0:12})"; exit 0 ;;
-  contradicted) echo "fail: $(read_prop k8s-aibom:lineage:relation) contradicted (record ${record:0:12})"; exit 1 ;;
+  satisfied)    echo "pass: $relation satisfied; coverage $coverage, score $score (record $short)"; exit 0 ;;
+  contradicted) echo "fail: $relation contradicted; coverage $coverage, score $score (record $short)"; exit 1 ;;
   *)
     reasons=$(jq -r --arg m "$model" '[.components[] | select(.type=="machine-learning-model" and .name==$m) | .properties[]? | select(.name | test("^k8s-aibom:lineage:reason(:[0-9]+)?$")) | .value] | join(", ")' "$doc")
-    hold "outcome $(read_prop k8s-aibom:lineage:outcome); run $(read_prop k8s-aibom:lineage:run:status), coverage $(read_prop k8s-aibom:lineage:run:coverage); reasons: ${reasons:-none}" ;;
+    hold "outcome $(read_prop k8s-aibom:lineage:outcome); run $(read_prop k8s-aibom:lineage:run:status), coverage $coverage, score ${score:-none}; reasons: ${reasons:-none}" ;;
 esac
