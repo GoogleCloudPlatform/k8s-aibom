@@ -1,8 +1,8 @@
 # Design 001: API graduation to `v1beta1`
 
-Status: Proposed (2026-08-19); updated same day after AICR maintainer
-review resolved both open questions and added the sequencing agreement
-below. Implementation follows this note; ships as its own release per
+Status: Accepted in #37 on 2026-08-19; implemented in v1.3.0. Updated the
+same day after AICR maintainer review resolved both open questions and
+added the sequencing agreement below. Shipped as its own release per
 [VERSIONING.md](../../VERSIONING.md) (API-contract changes never share a
 release with feature work).
 

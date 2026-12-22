@@ -1,6 +1,7 @@
 # Design 011: model identity as a metrics dimension
 
-Status: Proposed 2026-11-19. Targets v1.8.0. Tracks #411; review there.
+Status: Accepted in #412 on 2026-11-25; implemented in #413 for v1.8.0.
+Tracks #411.
 (Numbered 011 because the roadmap reserves 008–010 for the KubeAI,
 agent-sandbox and kagent lenses.)
 
