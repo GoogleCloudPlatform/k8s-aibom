@@ -1,8 +1,8 @@
 # Design 004: Watch isolation for third-party kinds
 
-Status: Accepted in #130 on 2026-10-02; implemented in v1.6.0. Fixes #127. Targets the v1.6 train; on the
-critical path for the AICR Dynamo-pairing qualification. Review window
-stated on the PR; the Dynamo and AICR reviewers already on #127 are
+Status: Accepted in #130 on 2026-10-02; implemented in v1.6.0. Fixes #127. Targeted the v1.6 train; it was on the
+critical path for the AICR Dynamo-pairing qualification. The review window
+was stated on the PR; the Dynamo and AICR reviewers already on #127 were
 specifically invited.
 
 Amendment for v1.7 (#226), **Accepted 2026-10-29**: third-party CRDs

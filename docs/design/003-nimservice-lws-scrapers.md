@@ -8,11 +8,11 @@ after a factual correction), open question 3 resolved (scraper code,
 subordinate to declared sources), and the storage-source extraction
 generalized beyond nimCache. Published for open review before any
 code (per the release-cadence policy in VERSIONING.md); the review
-window is stated on the PR. Targets the v1.6 train — deliberately not v1.5.0, which is
-scoped to verification. Review is particularly invited from downstream
+window was stated on the PR. Targeted the v1.6 train, deliberately not v1.5.0, which was
+focused on verification. Review was particularly invited from downstream
 distributions shipping the NIM Operator or lws (NVIDIA AICR ships
-both); open question 1 is a demand check, and a "not useful" answer
-parks the corresponding half of this design per the demand-gated
+both); open question 1 was a demand check, and a "not useful" answer
+would have parked the corresponding half of this design per the demand-gated
 backlog rule.
 
 ## Context
