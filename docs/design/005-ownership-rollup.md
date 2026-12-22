@@ -1,6 +1,7 @@
 # Design 005: Ownership roll-up for CRD-owned workloads (+ CronJob, pod digests for CRD kinds)
 
-Status: Draft, 2026-10-02; chain table and UID rule revised 2026-10-05
+Status: Accepted in #133 on 2026-10-06; implemented in v1.6.0. Drafted
+2026-10-02; chain table and UID rule revised 2026-10-05
 after Dynamo/Grove maintainer review on the PR. Implementation note: a
 Pod source maps pod create/delete/digest events to the owning root
 through the chain, so the owner's document follows its descendants'
