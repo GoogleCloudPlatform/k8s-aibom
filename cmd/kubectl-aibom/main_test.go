@@ -224,6 +224,10 @@ func TestRun_ArgumentErrorsNeedNoCluster(t *testing.T) {
 		{[]string{"--version", "extra"}, "--version does not take arguments"},
 		{[]string{"find", "--signed", "maybe"}, "--signed must be one of"},
 		{[]string{"find", "--digest", "sha256:"}, "--digest"},
+		{[]string{"find", "--pool", "prod/decode"}, "use -n prod --pool decode"},
+		{[]string{"find", "--pool", "/decode"}, "use -n NAMESPACE --pool decode"},
+		{[]string{"summary", "--pool", "decode"}, "--pool does not apply to summary"},
+		{[]string{"view", "my-aibom", "--pool", "decode"}, "--pool does not apply to view"},
 		{[]string{"view"}, "view requires exactly one AIBOM name"},
 		{[]string{"verify", "a", "b"}, "verify requires exactly one AIBOM name"},
 		// An argument the subcommand does not use is an error, not
@@ -285,6 +289,7 @@ func TestRun_FindEmptyFilterIsAnError(t *testing.T) {
 		{[]string{"find", "-A", "--image", ""}, "--image needs a value"},
 		{[]string{"find", "-A", "--digest", ""}, "--digest needs a value"},
 		{[]string{"find", "-A", "--signed="}, "--signed needs a value"},
+		{[]string{"find", "-A", "--pool", ""}, "--pool needs a value"},
 		{[]string{"find", "--runtime", "vllm", "--digest", ""}, "--digest needs a value"},
 	} {
 		err := run(tc.args)
@@ -329,6 +334,8 @@ func TestRun_ValidCommandStillLoadsKubeconfig(t *testing.T) {
 		{"find", "-A", "--runtime", "vllm", "--signed", "verified"},
 		{"find", "-A=false", "-n", "prod-jobs"},
 		{"find", "-n", "prod-jobs", "--model=Qwen", "--image", "vllm", "--digest", "sha256:abc"},
+		{"find", "-n", "prod-jobs", "--pool", "decode"},
+		{"find", "-A", "--pool=decode", "--runtime", "vllm"},
 		{"view", "my-aibom", "-n", "prod-jobs", "--raw"},
 		// Both spellings of each boolean flag take no value.
 		{"summary", "--A"},
