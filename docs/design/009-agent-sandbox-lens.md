@@ -1,13 +1,9 @@
 # Design 009: agent-sandbox lens — Agent Sandbox and OpenShell `Sandbox` coverage
 
-Status: Draft, 2026-11-25; updated 2026-11-28 after the maintainer
-review on #427 answered the four open questions (see Resolved
-questions). Tracks #330; targets the v1.8 train. Review window: one
-week from the opening of the PR (GOVERNANCE.md), closing 2026-12-02;
-the note merges then if no objection arrives from the Agent Sandbox or
-OpenShell side. Review from their maintainers, and from anyone running
-either on GKE or OpenShift AI, is still invited until the window
-closes; §1 is where this note departs from the shape sketched in #330.
+Status: Accepted in #427 on 2026-12-04, after the one-week review
+window and the maintainer review that answered the four open questions
+(see Resolved questions). Tracks #330; implementation targets the v1.8
+train. §1 is where this note departs from the shape sketched in #330.
 
 ## Context
 
