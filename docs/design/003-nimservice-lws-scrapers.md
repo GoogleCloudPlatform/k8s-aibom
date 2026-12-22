@@ -9,7 +9,7 @@ subordinate to declared sources), and the storage-source extraction
 generalized beyond nimCache. Published for open review before any
 code (per the release-cadence policy in VERSIONING.md); the review
 window was stated on the PR. Targeted the v1.6 train, deliberately not v1.5.0, which was
-scoped to verification. Review was particularly invited from downstream
+focused on verification. Review was particularly invited from downstream
 distributions shipping the NIM Operator or lws (NVIDIA AICR ships
 both); open question 1 was a demand check, and a "not useful" answer
 would have parked the corresponding half of this design per the demand-gated

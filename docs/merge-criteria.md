@@ -13,7 +13,8 @@ and `VERSIONING.md` (release train and design-review windows).
   `cmd/` or `api/`, with the race detector (that is what `make test` does).
 - One CHANGELOG entry under `[Unreleased]`, in the author's words, naming the
   issue it fixes. A change that touches only documentation needs none,
-  unless it adds a guide that users are expected to follow.
+  unless it adds or materially changes instructions users are expected to
+  follow.
 - A review comment on the pull request that states what was checked. Merges
   are not silent.
 

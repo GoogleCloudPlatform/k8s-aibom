@@ -14,7 +14,7 @@ before any code (a standing commitment on
 [issue #8](https://github.com/GoogleCloudPlatform/k8s-aibom/issues/8)).
 Review was invited from anyone consuming or producing model signatures —
 the sigstore / OpenSSF model-signing community especially, since this
-is among the first runtime consumers of that format — and from
+was expected to be among the first runtime consumers of that format — and from
 downstream distributions (NVIDIA AICR is the first known consumer).
 Shipped as v1.5.0 per VERSIONING.md (additive MINOR).
 
