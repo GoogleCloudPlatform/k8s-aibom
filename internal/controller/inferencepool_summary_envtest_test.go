@@ -367,8 +367,25 @@ func TestIntegration_InferencePoolSummary_BackfillsOlderSummary(t *testing.T) {
 		a.Status.Summary.InferencePoolLookup = ""
 		return c.Status().Update(ctx, a)
 	})
-	env.pools.request(ns)
-	after := waitSummaryPools(t, c, ctx, key, []string{"serving"}, aibomv1beta1.InferencePoolLookupKnown)
+	var after *aibomv1beta1.AIBOM
+	eventually(t, 60*time.Second, 200*time.Millisecond, func() error {
+		env.pools.request(ns)
+		var err error
+		after, err = getAIBOM(c, ctx, key)
+		if err != nil {
+			return err
+		}
+		if after.Status.Summary == nil {
+			return fmt.Errorf("no summary yet")
+		}
+		s := after.Status.Summary
+		if !reflect.DeepEqual(s.InferencePools, []string{"serving"}) ||
+			s.InferencePoolLookup != aibomv1beta1.InferencePoolLookupKnown {
+			return fmt.Errorf("summary pools %v lookup %q not backfilled yet",
+				s.InferencePools, s.InferencePoolLookup)
+		}
+		return nil
+	})
 	if after.Status.InputHash != before.Status.InputHash ||
 		!bytes.Equal(after.Status.BOMDocument.Inline.Data, before.Status.BOMDocument.Inline.Data) {
 		t.Fatal("backfilling the summary must not rebuild the document")
