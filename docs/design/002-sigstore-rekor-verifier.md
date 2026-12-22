@@ -1,6 +1,7 @@
 # Design 002: Sigstore/Rekor verifier — the `verified` signature tier
 
-Status: Draft (2026-08-25); **amended 2026-09-08 and 2026-09-09 after
+Status: Accepted in #55 on 2026-09-17; implemented in v1.5.0. Drafted
+2026-08-25; **amended 2026-09-08 and 2026-09-09 after
 external review** (credit: @Santoshkumarpuppala, review on #55 and
 model-transparency#659) — first, §3's binding rules were rewritten
 when review showed the original subject-*name* gate was

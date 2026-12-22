@@ -1,6 +1,7 @@
 # Design 003: Native CRD scrapers — Dynamo, NIMService, LeaderWorkerSet
 
-Status: Draft; amended 2026-09-17 after AICR-maintainer review on the
+Status: Accepted in #70 on 2026-10-01; implemented for v1.6.0. Drafted
+2026-09-11; amended 2026-09-17 after AICR-maintainer review on the
 PR — priority re-ranked (Dynamo CRDs promoted above NIMService on
 their recipe-footprint data; LWS re-scoped to the llm-d demand path
 after a factual correction), open question 3 resolved (scraper code,
