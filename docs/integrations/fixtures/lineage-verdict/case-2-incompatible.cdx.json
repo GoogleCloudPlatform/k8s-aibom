@@ -261,47 +261,71 @@
         },
         {
           "name": "k8s-aibom:lineage:record",
-          "value": "e6976ebfef02f20a5538755c16401542402cb6fc664f685a5404a87544a381e8"
+          "value": "sha256:38560f88695c4bf23eaaa98a17a336df0a12efc3b711d91a4fe050d7acca4252"
         },
         {
           "name": "k8s-aibom:lineage:binding",
-          "value": "digest"
+          "value": "manifest"
         },
         {
           "name": "k8s-aibom:lineage:subject",
-          "value": "sha256:7c1e5a0f4b9d2e8a6f3c1b0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f"
+          "value": "sha256:4f52a8e5c7e58e80585557141243e1d4aacd51f3a0f62971132caebef0775799"
+        },
+        {
+          "name": "k8s-aibom:lineage:subject:type",
+          "value": "rep:manifest"
+        },
+        {
+          "name": "k8s-aibom:lineage:deployed:manifest",
+          "value": "sha256:4f52a8e5c7e58e80585557141243e1d4aacd51f3a0f62971132caebef0775799"
+        },
+        {
+          "name": "k8s-aibom:lineage:deployed:manifest:source",
+          "value": "signed-file-list"
+        },
+        {
+          "name": "k8s-aibom:lineage:mode",
+          "value": "descent"
         },
         {
           "name": "k8s-aibom:lineage:relation",
-          "value": "fine_tuned_from"
+          "value": "spdx@3.0.1 descendantOf"
         },
         {
           "name": "k8s-aibom:lineage:candidate",
-          "value": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          "value": "sha256:918b136cd15fe0bbbf343c3cdf77458a6a7e474226534634afdc6832db878657"
         },
         {
           "name": "k8s-aibom:lineage:referenceSet",
-          "value": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+          "value": "sha256:b08aff96765362f3bfe416666e399ede5490e3fbccce0f39fe9d21422ba650d8"
         },
         {
-          "name": "k8s-aibom:lineage:status",
-          "value": "recorded"
+          "name": "k8s-aibom:lineage:state",
+          "value": "active"
         },
         {
           "name": "k8s-aibom:lineage:outcome",
           "value": "contradicted"
         },
         {
-          "name": "k8s-aibom:lineage:run:status",
-          "value": "recorded"
-        },
-        {
-          "name": "k8s-aibom:lineage:run:coverage",
+          "name": "k8s-aibom:lineage:coverage",
           "value": "224/224 tensors"
         },
         {
+          "name": "k8s-aibom:lineage:run",
+          "value": "sha256:c46e67a0ff460782a7bb3757a09bf0cdf5e12e6e63c330d3595886661296a24d"
+        },
+        {
+          "name": "k8s-aibom:lineage:run:status",
+          "value": "completed"
+        },
+        {
+          "name": "k8s-aibom:lineage:score",
+          "value": "-3.1 log10_lr"
+        },
+        {
           "name": "k8s-aibom:lineage:issuer",
-          "value": "urn:example:verifier"
+          "value": "https://example.org/verifier"
         },
         {
           "name": "k8s-aibom:lineage:issuer:status",
@@ -309,15 +333,15 @@
         },
         {
           "name": "k8s-aibom:lineage:policy",
-          "value": "urn:aibom:policy:lineage@1.0 sha256:8888888888888888888888888888888888888888888888888888888888888888"
+          "value": "urn:aibom:policy:crosswalk@2026-12-15.1 sha256:49d1e7aa281e967a3571296b8148aea395148408e9fb4a491f52fbe99ce60044"
         },
         {
           "name": "k8s-aibom:lineage:issuedAt",
-          "value": "2026-12-05T10:00:00Z"
+          "value": "2026-12-20T10:00:00Z"
         },
         {
           "name": "k8s-aibom:lineage:expires",
-          "value": "2027-12-05T10:00:00Z"
+          "value": "2027-12-20T10:00:00Z"
         }
       ],
       "hashes": [
@@ -329,13 +353,13 @@
       "externalReferences": [
         {
           "type": "attestation",
-          "url": "https://github.com/RedHatResearch/aibom-security/blob/35875bc3aff0fd9d6ebba704a5e9f5c28ff2de9a/docs/records/case-2.json",
-          "comment": "lineage decision record e6976ebfef02f20a5538755c16401542402cb6fc664f685a5404a87544a381e8"
+          "url": "https://github.com/RedHatResearch/aibom-security/blob/abfd474f5a7c7b6f5dd64c25f5f4351e33c7ef14/provenancebench/records/fixtures/valid/lineage/cases/case-2.json",
+          "comment": "lineage decision record sha256:38560f88695c4bf23eaaa98a17a336df0a12efc3b711d91a4fe050d7acca4252"
         },
         {
           "type": "evidence",
-          "url": "https://github.com/RedHatResearch/aibom-security/blob/35875bc3aff0fd9d6ebba704a5e9f5c28ff2de9a/docs/records/run-2.json",
-          "comment": "lineage run record 2f1eac64c2c09e2c8a2d7409f0c5d9acaa50a4ec2dbc00c34aee977366c3942f cited by the decision"
+          "url": "https://github.com/RedHatResearch/aibom-security/blob/abfd474f5a7c7b6f5dd64c25f5f4351e33c7ef14/provenancebench/records/fixtures/valid/lineage/cases/case-2-run.json",
+          "comment": "lineage run record sha256:c46e67a0ff460782a7bb3757a09bf0cdf5e12e6e63c330d3595886661296a24d cited by the decision"
         }
       ]
     }
