@@ -367,6 +367,24 @@ runtimeImagePatterns:
   - runtime: whisper-asr-webservice
     pattern: '^onerahmet/openai-whisper-asr-webservice(?:[:@]|$)'
 
+  # MLServer — seldonio/mlserver on Docker Hub, Seldon's V2 / Open
+  # Inference Protocol server for scikit-learn, XGBoost, LightGBM,
+  # MLflow, Hugging Face, CatBoost and custom Python models, and the
+  # image behind KServe's default kserve-mlserver ClusterServingRuntime
+  # (annotated serving.kserve.io/server-type: mlserver). The project's
+  # release.yml also pushes each image to Red Hat's certified-container
+  # repository quay.io/redhat-isv-containers/63566bb9822ce8cef9ba27fc
+  # for OpenShift. Anchored at the image-name boundary and independent
+  # of the tag, so release, -slim, per-runtime (-sklearn, -xgboost,
+  # -huggingface, ...), both rc forms (1.7.2-rc1, 1.7.1.rc1) and digest
+  # forms match while other seldonio/* images, other repositories under
+  # redhat-isv-containers, name-prefix near-misses and other registries
+  # do not. Not a prefix and not a mirror pattern.
+  - runtime: mlserver
+    pattern: '^seldonio/mlserver(?:[:@]|$)'
+  - runtime: mlserver
+    pattern: '^quay\.io/redhat-isv-containers/63566bb9822ce8cef9ba27fc(?:[:@]|$)'
+
   # NOT added in Phase 11: registry-prefix matching for mirrored
   # images (Artifact Registry, ECR, private mirrors). The asymmetry
   # between false negatives (honest BOM with unresolved runtime) and

@@ -111,6 +111,14 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Added
 
+- **MLServer runtime pattern** (#482). `seldonio/mlserver` (release,
+  `-slim`, per-runtime, rc and digest forms) and its certified copy at
+  `quay.io/redhat-isv-containers/63566bb9822ce8cef9ba27fc` attribute as
+  runtime `mlserver`, the `server-type` KServe's `kserve-mlserver`
+  runtime declares. Publisher-anchored at the image-name boundary; other
+  `seldonio/*` images, other repositories and other registries stay
+  unmatched.
+
 - **Operator Lifecycle Manager bundle** (#345). Generate a catalog bundle
   from a published release's install manifest. The bundle carries both CRDs
   and the digest-pinned controller with the published deployment settings.
