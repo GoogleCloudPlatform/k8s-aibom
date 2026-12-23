@@ -299,7 +299,7 @@ func TestIntegration_InferencePoolSummary_RestartWithoutPoolsIsNotDeferred(t *te
 	mustCreate(t, c, ctx, poolDeployment(ns, "vllm", map[string]string{"llm-d.ai/inferenceServing": "true"}, nil, "vllm/vllm-openai:v0.6.3"))
 	key := types.NamespacedName{Name: AIBOMNameForWorkload("apps", "Deployment", "vllm"), Namespace: ns}
 	waitEmitted(t, ds, "vllm", nil)
-	waitSummaryPools(t, c, ctx, key, nil, aibomv1beta1.InferencePoolLookupKnown)
+	requireExternalDocument(t, waitSummaryPools(t, c, ctx, key, nil, aibomv1beta1.InferencePoolLookupKnown))
 
 	// A real restart with the view down and the workload changed while
 	// the controller was stopped. Clearing the record of a running
@@ -338,20 +338,26 @@ func TestIntegration_InferencePoolSummary_DeferredUpdateMarksUnavailable(t *test
 	key := types.NamespacedName{Name: AIBOMNameForWorkload("apps", "Deployment", "vllm"), Namespace: ns}
 	n := waitEmitted(t, ds, "vllm", []pm{{Pool: ns + "/p", EndpointPicker: "p-epp"}})
 	waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupKnown)
-
 	// Restart while the view is down: the summary names the pool but not
 	// its Endpoint Picker, so the document cannot be rebuilt; deferred.
 	requireNoEmission(t, env, ds, key, "vllm", n, "steady state")
+	published, err := getAIBOM(c, ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireExternalDocument(t, published)
 	env.stopManager()
 	fault.set(true)
 	setDeploymentImage(t, c, ctx, ns, "vllm", "vllm/vllm-openai:v0.7.0", nil)
 	restartManager(t, env, opts)
-	waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupUnavailable)
+	deferred := waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupUnavailable)
+	requireDocumentUntouched(t, published, deferred)
 	requireNoEmission(t, env, ds, key, "vllm", n, "deferred update")
 
 	fault.set(false)
 	waitEmitted(t, ds, "vllm", []pm{{Pool: ns + "/p", EndpointPicker: "p-epp"}}, "v0.7.0")
 	waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupKnown)
+	requireNoEmission(t, env, ds, key, "vllm", n+1, "after recovery")
 	requireManagerRunning(t, env)
 }
 

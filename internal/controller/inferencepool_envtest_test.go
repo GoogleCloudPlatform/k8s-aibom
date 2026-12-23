@@ -576,6 +576,31 @@ func waitEmitted(t *testing.T, ds *docSink, name string, facts []pm, wants ...st
 	return n
 }
 
+// requireExternalDocument fails unless the AIBOM's document lives in an
+// external sink. With an inline copy the controller reads published
+// facts from the document itself, and a test of the other proofs would
+// pass without exercising them.
+func requireExternalDocument(t *testing.T, a *aibomv1beta1.AIBOM) {
+	t.Helper()
+	d := a.Status.BOMDocument
+	if d == nil || d.External == nil || d.Inline != nil {
+		t.Fatalf("the document must be external for this test: %+v", d)
+	}
+}
+
+// requireDocumentUntouched fails unless the whole document reference
+// and the input hash are what they were: a deferral may change the
+// summary's lookup state and nothing about the published document.
+func requireDocumentUntouched(t *testing.T, before, now *aibomv1beta1.AIBOM) {
+	t.Helper()
+	if !reflect.DeepEqual(now.Status.BOMDocument, before.Status.BOMDocument) {
+		t.Fatalf("the published document reference changed:\n before %+v\n now    %+v", before.Status.BOMDocument, now.Status.BOMDocument)
+	}
+	if now.Status.InputHash != before.Status.InputHash {
+		t.Fatalf("the input hash changed: %s, was %s", now.Status.InputHash, before.Status.InputHash)
+	}
+}
+
 // requireNoEmission checks, over a few seconds, that nothing more is
 // emitted for name and the stored input hash does not change.
 func requireNoEmission(t *testing.T, env *envTestEnv, ds *docSink, key types.NamespacedName, name string, n int, why string) {
@@ -793,15 +818,16 @@ func TestIntegration_InferencePool_UnknownAfterRestartDefersThenRecovers(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if published.Status.BOMDocument == nil || published.Status.BOMDocument.Inline != nil {
-		t.Fatal("the document must be external for this test")
-	}
+	requireExternalDocument(t, published)
 
 	// The controller stops. While it is down the view becomes
-	// unreadable and the workload changes.
+	// unreadable, the workload changes, and a second pool starts to
+	// select it, so recovery must recompute membership: reusing the
+	// old facts would not match.
 	env.stopManager()
 	fault.set(true)
 	setDeploymentImage(t, c, ctx, ns, "vllm", "vllm/vllm-openai:v0.7.0", nil)
+	createPool(t, c, ctx, ns, "q", serving, "")
 	restartManager(t, env, opts)
 
 	// The new process has no record of the published facts and cannot
@@ -816,15 +842,15 @@ func TestIntegration_InferencePool_UnknownAfterRestartDefersThenRecovers(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if documentSHA(now) != documentSHA(published) || now.Status.InputHash != published.Status.InputHash {
-		t.Fatal("the published document must stay as it is while its membership is unknown")
-	}
+	requireDocumentUntouched(t, published, now)
 
 	// Readable again: the deferred change goes through once, with
-	// membership from the current view.
+	// membership from the current view, and nothing follows it.
 	fault.set(false)
-	if got := waitEmitted(t, ds, "vllm", []pm{{Pool: ns + "/p"}}, "v0.7.0"); got != n+1 {
+	if got := waitEmitted(t, ds, "vllm", []pm{{Pool: ns + "/p"}, {Pool: ns + "/q"}}, "v0.7.0"); got != n+1 {
 		t.Fatalf("emissions after recovery: %d, want %d", got, n+1)
 	}
+	waitSummaryPools(t, c, ctx, key, []string{"p", "q"}, aibomv1beta1.InferencePoolLookupKnown)
+	requireNoEmission(t, env, ds, key, "vllm", n+1, "after recovery")
 	requireManagerRunning(t, env)
 }
