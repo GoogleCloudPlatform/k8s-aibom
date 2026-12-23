@@ -8,6 +8,8 @@ instead of editing `CHANGELOG.md`.
 - **First line:** one of `Added`, `Changed`, `Deprecated`, `Removed`,
   `Fixed`, `Security`, or `API contract`.
 - **Body:** the changelog entry exactly as it should appear in `CHANGELOG.md`.
+  It cannot contain `#`, `##` or `###` headings, or an unclosed code fence.
+  Headings inside a fenced code block are fine.
 
 Example:
 
@@ -19,4 +21,6 @@ Fixed
 
 Run `make changelog-preview` to view the assembled `[Unreleased]` section,
 and `make verify-changelog` to validate fragments. At release time, the
-release owner runs `make changelog-release VERSION=x.y.z`.
+release owner runs `make changelog-release VERSION=x.y.z`. If that command
+fails while removing fragments, fix the cause and run it again with the same
+version.

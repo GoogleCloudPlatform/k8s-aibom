@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,7 +57,8 @@ func TestPreview_OrderAndNumericSort(t *testing.T) {
 	writeTestFile(t, filepath.Join(fragDir, "10-add-a.md"), "Added\n\n- **Add A** (#10).\n")
 
 	var stdout, stderr bytes.Buffer
-	err := run([]string{"preview", "-changelog", changelog, "-dir", fragDir}, &stdout, &stderr)
+	t.Chdir(dir)
+	err := run([]string{"preview"}, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("preview failed: %v (stderr: %s)", err, stderr.String())
 	}
@@ -138,7 +140,7 @@ func TestPreview_MergesExistingUnreleasedAndCustomSection(t *testing.T) {
 	writeTestFile(t, filepath.Join(fragDir, "481-new-fix.md"), "Fixed\n\n- **Fragment fix** (#481).\n")
 	writeTestFile(t, filepath.Join(fragDir, "482-new-feat.md"), "Added\n\n- **Fragment feat** (#482).\n")
 
-	out, err := preview(changelog, fragDir)
+	out, err := preview(changelog, fragDir, io.Discard)
 	if err != nil {
 		t.Fatalf("preview failed: %v", err)
 	}
@@ -168,7 +170,7 @@ func TestPreview_Empty(t *testing.T) {
 	writeTestFile(t, changelog, "# Changelog\n\n## [Unreleased]\n\n## [1.7.0] - 2026-11-24\n\n### Fixed\n\n- old\n")
 	writeTestFile(t, filepath.Join(fragDir, "README.md"), "# docs\n")
 
-	out, err := preview(changelog, fragDir)
+	out, err := preview(changelog, fragDir, io.Discard)
 	if err != nil {
 		t.Fatalf("preview failed: %v", err)
 	}
@@ -191,7 +193,8 @@ func TestRelease_WritesChangelogDeletesFragmentsPreservesReleased(t *testing.T) 
 	writeTestFile(t, filepath.Join(fragDir, "485-first.md"), "Added\n\n- **First feature** (#485).\n")
 
 	var stdout, stderr bytes.Buffer
-	err := run([]string{"release", "-changelog", changelog, "-dir", fragDir, "-version", "v1.8.0", "-date", "2027-01-15"}, &stdout, &stderr)
+	t.Chdir(dir)
+	err := run([]string{"release", "-version", "v1.8.0", "-date", "2027-01-15"}, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("release failed: %v", err)
 	}
@@ -248,23 +251,23 @@ func TestRelease_ValidationErrors(t *testing.T) {
 	writeTestFile(t, filepath.Join(fragDir, "README.md"), "# docs\n")
 
 	for _, badVer := range []string{"", "dev", "1.8", "v1.8"} {
-		if err := release(changelog, fragDir, badVer, "2027-01-15"); err == nil {
+		if err := release(changelog, fragDir, badVer, "2027-01-15", io.Discard); err == nil {
 			t.Fatalf("expected error for version %q", badVer)
 		}
 	}
-	if err := release(changelog, fragDir, "1.8.0", "not-a-date"); err == nil {
+	if err := release(changelog, fragDir, "1.8.0", "not-a-date", io.Discard); err == nil {
 		t.Fatal("expected error for invalid date")
 	}
-	if err := release(changelog, fragDir, "1.7.1", "2027-01-15"); err == nil {
+	if err := release(changelog, fragDir, "1.7.1", "2027-01-15", io.Discard); err == nil {
 		t.Fatal("expected error for duplicate version")
 	}
-	if err := release(changelog, fragDir, "1.8.0", "2027-01-15"); err == nil {
+	if err := release(changelog, fragDir, "1.8.0", "2027-01-15", io.Discard); err == nil {
 		t.Fatal("expected error when there is nothing to release")
 	}
 
 	before, _ := os.ReadFile(changelog)
 	writeTestFile(t, filepath.Join(fragDir, "500-bad.md"), "NotASection\n\n- bad\n")
-	if err := release(changelog, fragDir, "1.8.0", "2027-01-15"); err == nil {
+	if err := release(changelog, fragDir, "1.8.0", "2027-01-15", io.Discard); err == nil {
 		t.Fatal("expected error for invalid fragment")
 	}
 	after, _ := os.ReadFile(changelog)
@@ -361,6 +364,8 @@ func TestVerify_FragmentValidation(t *testing.T) {
 				writeTestFile(t, target, tc.content)
 			}
 
+			writeTestFile(t, filepath.Join(dir, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n")
+
 			var out bytes.Buffer
 			err := verify(filepath.Join(dir, "CHANGELOG.md"), fragDir, "", &out)
 			if tc.wantErr == "" {
@@ -398,18 +403,12 @@ func TestVerify_GitBaseGuard(t *testing.T) {
 	baseChangelog := "# Changelog\n\n## [Unreleased]\n\n## [1.7.1] - 2026-12-14\n\n### Fixed\n\n- one\n"
 	writeTestFile(t, changelog, baseChangelog)
 	writeTestFile(t, filepath.Join(fragDir, "README.md"), "# docs\n")
+	writeTestFile(t, filepath.Join(fragDir, "480-queued.md"), "Fixed\n\n- **Queued** (#480).\n")
 	runGit(t, repo, "add", ".")
 	runGit(t, repo, "commit", "-q", "-m", "base")
 	baseSHA := runGit(t, repo, "rev-parse", "HEAD")
 
-	origWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(origWD) })
-	if err := os.Chdir(repo); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(repo)
 
 	// 1. Normal PR adding only a fragment passes.
 	writeTestFile(t, filepath.Join(fragDir, "481-fix.md"), "Fixed\n\n- **Fix** (#481).\n")
@@ -432,7 +431,7 @@ func TestVerify_GitBaseGuard(t *testing.T) {
 
 	// 4. Release-prep PR produced by release() passes.
 	writeTestFile(t, changelog, baseChangelog)
-	if err := release("CHANGELOG.md", "changelog.d", "1.8.0", "2027-01-15"); err != nil {
+	if err := release("CHANGELOG.md", "changelog.d", "1.8.0", "2027-01-15", io.Discard); err != nil {
 		t.Fatalf("release failed: %v", err)
 	}
 	if err := verify("CHANGELOG.md", "changelog.d", baseSHA, &out); err != nil {

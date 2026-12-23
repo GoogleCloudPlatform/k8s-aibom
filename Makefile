@@ -122,8 +122,8 @@ changelog-release:
 # verify-changelog checks that:
 #  1. released sections of CHANGELOG.md match the latest release tag;
 #  2. every fragment in changelog.d/ has a valid filename and section line;
-#  3. when CHANGELOG_BASE_REF is set, CHANGELOG.md is only edited in a
-#     release-prep (or patch forward-port) PR adding a new version heading.
+#  3. when CHANGELOG_BASE_REF is set, CHANGELOG.md is only edited by a
+#     release-prep PR or a patch forward-port.
 CHANGELOG_BASE_REF ?=
 .PHONY: verify-changelog
 verify-changelog:

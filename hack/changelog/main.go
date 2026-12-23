@@ -19,13 +19,11 @@ limitations under the License.
 package main
 
 import (
-	"bytes"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -48,8 +46,14 @@ var sectionOrder = []string{
 
 var (
 	fragmentNamePattern = regexp.MustCompile(`^([1-9][0-9]*)-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.md$`)
-	versionPattern      = regexp.MustCompile(`^v?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$`)
-	releaseHeadingRe    = regexp.MustCompile(`^## \[([0-9]+\.[0-9]+\.[0-9]+[^\]]*)\]`)
+	versionPattern      = regexp.MustCompile(`^v?((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$`)
+	releaseHeadingRe    = regexp.MustCompile(`^## \[((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\] - ([0-9]{4}-[0-9]{2}-[0-9]{2})(?: \([^()]+\))?$`)
+)
+
+// The commands work on the repository's own files and run from its root.
+const (
+	changelogFile = "CHANGELOG.md"
+	fragmentDir   = "changelog.d"
 )
 
 const unreleasedHeading = "## [Unreleased]"
@@ -79,6 +83,28 @@ type parsedChangelog struct {
 	// rest holds everything from the first released "## [...]" heading down,
 	// preserved byte-for-byte.
 	rest string
+	// unreleased is the text between "## [Unreleased]" and rest.
+	unreleased string
+	// releases are the released sections, newest first.
+	releases []releaseSection
+}
+
+type releaseSection struct {
+	version string
+	// text is the section from its heading down to the next one, with LF
+	// line endings and no trailing blank lines.
+	text string
+}
+
+func (s releaseSection) heading() string { return "## [" + s.version + "]" }
+
+func (p parsedChangelog) release(version string) (releaseSection, bool) {
+	for _, r := range p.releases {
+		if r.version == version {
+			return r, true
+		}
+	}
+	return releaseSection{}, false
 }
 
 func main() {
@@ -96,15 +122,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	changelogPath := fs.String("changelog", "CHANGELOG.md", "path to CHANGELOG.md")
-	dirPath := fs.String("dir", "changelog.d", "path to changelog fragments directory")
-
 	switch sub {
 	case "preview":
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		out, err := preview(*changelogPath, *dirPath)
+		out, err := preview(changelogFile, fragmentDir, stderr)
 		if err != nil {
 			return err
 		}
@@ -117,14 +140,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		return release(*changelogPath, *dirPath, *version, *date)
+		return release(changelogFile, fragmentDir, *version, *date, stdout)
 
 	case "verify":
 		base := fs.String("base", os.Getenv("CHANGELOG_BASE_REF"), "git base ref to check CHANGELOG.md edits against")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		return verify(*changelogPath, *dirPath, *base, stdout)
+		return verify(changelogFile, fragmentDir, *base, stdout)
 
 	default:
 		return fmt.Errorf("unknown subcommand %q (expected preview, release, or verify)", sub)
@@ -175,7 +198,7 @@ func loadFragments(dir string) ([]fragment, error) {
 			errs = append(errs, fmt.Errorf("%s: invalid PR number %q: %w", path, m[1], err))
 			continue
 		}
-		data, err := os.ReadFile(path) // #nosec G304,G703 -- fragment path is enumerated from the configured changelog directory.
+		data, err := readFile(path)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("read %s: %w", path, err))
 			continue
@@ -212,12 +235,16 @@ func parseFragmentContent(raw string) (string, string, error) {
 		return "", "", errors.New("fragment is empty")
 	}
 	firstLine, rest, _ := strings.Cut(normalized, "\n")
+	firstLine = strings.TrimRight(firstLine, " \t")
 	if !isValidSection(firstLine) {
 		return "", "", fmt.Errorf("invalid section %q on line 1 (expected one of: %s)", firstLine, strings.Join(sectionOrder, ", "))
 	}
 	body := trimBlankLines(rest)
 	if body == "" {
 		return "", "", errors.New("fragment body is empty")
+	}
+	if err := checkFragmentBody(body); err != nil {
+		return "", "", err
 	}
 	return firstLine, body, nil
 }
@@ -235,43 +262,62 @@ func trimBlankLines(s string) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
+// parseChangelog splits CHANGELOG.md and checks its "##" headings: one
+// [Unreleased] first, then dated releases in strictly descending order.
 func parseChangelog(raw string) (parsedChangelog, error) {
 	lines := strings.Split(raw, "\n")
+	fenced, unclosed := fencedLines(lines)
+	if unclosed {
+		return parsedChangelog{}, errors.New("unclosed code fence")
+	}
 	unreleasedIdx := -1
-	nextReleaseIdx := -1
-	inFence := false
-
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			inFence = !inFence
+	var headings []int
+	var versions []string
+	for i, level := range headingLevels(lines, fenced) {
+		if level != 2 {
 			continue
 		}
-		if inFence {
-			continue
-		}
+		line := strings.TrimRight(lines[i], " \t\r")
 		if unreleasedIdx == -1 {
-			if strings.TrimRight(line, "\r") == unreleasedHeading {
-				unreleasedIdx = i
+			if line != unreleasedHeading {
+				return parsedChangelog{}, fmt.Errorf("line %d: the first \"##\" heading must be %q, found %q", i+1, unreleasedHeading, line)
 			}
+			unreleasedIdx = i
 			continue
 		}
-		if strings.HasPrefix(line, "## [") {
-			nextReleaseIdx = i
-			break
+		m := releaseHeadingRe.FindStringSubmatch(line)
+		if m == nil {
+			return parsedChangelog{}, fmt.Errorf("line %d: invalid release heading %q (expected \"## [x.y.z] - YYYY-MM-DD\")", i+1, line)
 		}
+		if _, err := time.Parse(time.DateOnly, m[2]); err != nil {
+			return parsedChangelog{}, fmt.Errorf("line %d: invalid date in %q", i+1, line)
+		}
+		if n := len(versions); n > 0 && !newerVersion(versions[n-1], m[1]) {
+			return parsedChangelog{}, fmt.Errorf("line %d: version %s is duplicated or out of order", i+1, m[1])
+		}
+		headings = append(headings, i)
+		versions = append(versions, m[1])
 	}
 	if unreleasedIdx == -1 {
 		return parsedChangelog{}, fmt.Errorf("missing %q heading", unreleasedHeading)
 	}
 
-	var bodyLines []string
+	end := len(lines)
 	var rest string
-	if nextReleaseIdx == -1 {
-		bodyLines = lines[unreleasedIdx+1:]
-	} else {
-		bodyLines = lines[unreleasedIdx+1 : nextReleaseIdx]
-		rest = strings.Join(lines[nextReleaseIdx:], "\n")
+	if len(headings) > 0 {
+		end = headings[0]
+		rest = strings.Join(lines[end:], "\n")
+	}
+	bodyLines := lines[unreleasedIdx+1 : end]
+
+	var releases []releaseSection
+	for n, start := range headings {
+		stop := len(lines)
+		if n+1 < len(headings) {
+			stop = headings[n+1]
+		}
+		text := strings.TrimRight(toLF(strings.Join(lines[start:stop], "\n")), "\r\n")
+		releases = append(releases, releaseSection{version: versions[n], text: text})
 	}
 
 	preamble, sections := parseSubsections(bodyLines)
@@ -280,7 +326,21 @@ func parseChangelog(raw string) (parsedChangelog, error) {
 		preamble:         preamble,
 		sections:         sections,
 		rest:             rest,
+		unreleased:       strings.Join(bodyLines, "\n"),
+		releases:         releases,
 	}, nil
+}
+
+// newerVersion reports whether x.y.z version a is greater than b. Both come
+// from releaseHeadingRe or versionPattern, so parts have no leading zeros.
+func newerVersion(a, b string) bool {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range as {
+		if as[i] != bs[i] {
+			return len(as[i]) > len(bs[i]) || (len(as[i]) == len(bs[i]) && as[i] > bs[i])
+		}
+	}
+	return false
 }
 
 func parseSubsections(lines []string) (string, []sectionBlock) {
@@ -289,7 +349,7 @@ func parseSubsections(lines []string) (string, []sectionBlock) {
 	var currentName string
 	var currentLines []string
 	inSection := false
-	inFence := false
+	fenced, _ := fencedLines(lines)
 
 	flush := func() {
 		if !inSection {
@@ -303,12 +363,8 @@ func parseSubsections(lines []string) (string, []sectionBlock) {
 		currentLines = nil
 	}
 
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			inFence = !inFence
-		}
-		if !inFence && strings.HasPrefix(line, "### ") {
+	for i, line := range lines {
+		if !fenced[i] && strings.HasPrefix(line, "### ") {
 			flush()
 			inSection = true
 			currentName = strings.TrimSpace(strings.TrimPrefix(strings.TrimRight(line, "\r"), "### "))
@@ -364,13 +420,90 @@ func assembleSections(existing parsedChangelog, frags []fragment) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func preview(changelogPath, dirPath string) (string, error) {
+// releasedFragments returns the fragments whose entries are already published
+// verbatim in the newest released section: what an interrupted release leaves
+// behind, or a fix that shipped in a patch release.
+func releasedFragments(parsed parsedChangelog, frags []fragment) (released, pending []fragment) {
+	for _, f := range frags {
+		if len(parsed.releases) > 0 && containsAll(parsed.releases[0].text, entries(f.body)) {
+			released = append(released, f)
+		} else {
+			pending = append(pending, f)
+		}
+	}
+	return released, pending
+}
+
+func fragmentNames(frags []fragment) string {
+	names := make([]string, len(frags))
+	for i, f := range frags {
+		names[i] = f.name
+	}
+	return strings.Join(names, ", ")
+}
+
+// readFile and writeFileAtomic go through os.Root, which confines access to
+// the file's own directory.
+func readFile(path string) ([]byte, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(filepath.Base(path))
+}
+
+// writeFileAtomic replaces an existing file, so that an interrupted write
+// leaves either the old content or the new.
+func writeFileAtomic(path string, data []byte) (err error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	name := filepath.Base(path)
+	info, err := root.Stat(name)
+	if err != nil {
+		return err
+	}
+	tmp := "." + name + ".tmp"
+	defer func() {
+		if err != nil {
+			_ = root.Remove(tmp)
+		}
+	}()
+	if err := root.WriteFile(tmp, data, info.Mode().Perm()); err != nil {
+		return err
+	}
+	if err := root.Chmod(tmp, info.Mode().Perm()); err != nil {
+		return err
+	}
+	return root.Rename(tmp, name)
+}
+
+// removeFile is replaced in tests to interrupt a release.
+var removeFile = os.Remove
+
+func removeFragments(frags []fragment, version string) error {
+	var errs []error
+	for _, f := range frags {
+		if err := removeFile(f.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("remove fragment %s: %w", f.path, err))
+		}
+	}
+	if len(errs) > 0 {
+		errs = append(errs, fmt.Errorf("CHANGELOG.md already has section %s; fix the cause and run make changelog-release VERSION=%s again to finish", version, version))
+	}
+	return errors.Join(errs...)
+}
+
+func preview(changelogPath, dirPath string, warn io.Writer) (string, error) {
 	frags, err := loadFragments(dirPath)
 	if err != nil {
 		return "", err
 	}
 	var parsed parsedChangelog
-	data, err := os.ReadFile(changelogPath) // #nosec G304,G703 -- changelog path is an explicit CLI input.
+	data, err := readFile(changelogPath)
 	if err == nil {
 		parsed, err = parseChangelog(string(data))
 		if err != nil {
@@ -380,21 +513,27 @@ func preview(changelogPath, dirPath string) (string, error) {
 		return "", fmt.Errorf("read %s: %w", changelogPath, err)
 	}
 
-	assembled := assembleSections(parsed, frags)
+	released, pending := releasedFragments(parsed, frags)
+	if len(released) > 0 {
+		_, _ = fmt.Fprintf(warn, "changelog: left out %s, already released in %s; delete, or run make changelog-release VERSION=%s to finish an interrupted release\n",
+			fragmentNames(released), parsed.releases[0].version, parsed.releases[0].version)
+	}
+
+	assembled := assembleSections(parsed, pending)
 	if assembled == "" {
 		return unreleasedHeading + "\n", nil
 	}
 	return unreleasedHeading + "\n\n" + assembled + "\n", nil
 }
 
-func release(changelogPath, dirPath, rawVersion, date string) error {
+func release(changelogPath, dirPath, rawVersion, date string, stdout io.Writer) error {
 	m := versionPattern.FindStringSubmatch(strings.TrimSpace(rawVersion))
 	if m == nil {
 		return fmt.Errorf("invalid VERSION %q: pass VERSION=x.y.z (for example, make changelog-release VERSION=1.8.0)", rawVersion)
 	}
 	version := m[1]
 
-	if _, err := time.Parse("2006-01-02", date); err != nil {
+	if _, err := time.Parse(time.DateOnly, date); err != nil {
 		return fmt.Errorf("invalid date %q (expected YYYY-MM-DD): %w", date, err)
 	}
 
@@ -403,67 +542,65 @@ func release(changelogPath, dirPath, rawVersion, date string) error {
 		return err
 	}
 
-	data, err := os.ReadFile(changelogPath) // #nosec G304,G703 -- changelog path is an explicit CLI input.
+	data, err := readFile(changelogPath)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", changelogPath, err)
 	}
 	raw := string(data)
 
-	existingVersions := extractReleaseVersions(raw)
-	if existingVersions[version] {
-		return fmt.Errorf("%s already contains a section for version %s", changelogPath, version)
-	}
-
 	parsed, err := parseChangelog(raw)
 	if err != nil {
 		return fmt.Errorf("%s: %w", changelogPath, err)
 	}
+	released, pending := releasedFragments(parsed, frags)
 
-	assembled := assembleSections(parsed, frags)
+	if _, ok := parsed.release(version); ok {
+		// Finish a release that wrote the section but did not remove every
+		// fragment.
+		if parsed.releases[0].version == version && len(released) > 0 && len(pending) == 0 &&
+			strings.TrimSpace(parsed.unreleased) == "" {
+			if err := removeFragments(released, version); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(stdout, "changelog-release: finished %s, removed %s\n", version, fragmentNames(released))
+			return nil
+		}
+		if len(released) > 0 && len(pending) > 0 {
+			return fmt.Errorf("%s already contains a section for version %s, and %s is not in it; "+
+				"restore CHANGELOG.md and changelog.d/ with git and run the release again", changelogPath, version, fragmentNames(pending))
+		}
+		return fmt.Errorf("%s already contains a section for version %s", changelogPath, version)
+	}
+	if len(parsed.releases) > 0 && !newerVersion(version, parsed.releases[0].version) {
+		return fmt.Errorf("version %s is not newer than %s", version, parsed.releases[0].version)
+	}
+	if len(released) > 0 {
+		return fmt.Errorf("%s already released in %s; delete, or run make changelog-release VERSION=%s to finish that release",
+			fragmentNames(released), parsed.releases[0].version, parsed.releases[0].version)
+	}
+
+	assembled := assembleSections(parsed, pending)
 	if assembled == "" {
 		return errors.New("no fragments in changelog.d/ and no existing entries under [Unreleased]")
 	}
 
-	var b strings.Builder
-	b.WriteString(parsed.beforeUnreleased)
-	b.WriteString("\n\n")
-	fmt.Fprintf(&b, "## [%s] - %s\n\n", version, date)
-	b.WriteString(assembled)
-	b.WriteString("\n")
+	eol := "\n"
+	if strings.Contains(raw, "\r\n") {
+		eol = "\r\n"
+	}
+	head := toLF(fmt.Sprintf("%s\n\n## [%s] - %s\n\n%s\n", parsed.beforeUnreleased, version, date, assembled))
+	out := strings.ReplaceAll(head, "\n", eol)
 	if parsed.rest != "" {
-		b.WriteString("\n")
-		b.WriteString(parsed.rest)
+		out += eol + parsed.rest
+	}
+	if _, err := parseChangelog(out); err != nil {
+		return fmt.Errorf("assembled changelog is invalid, nothing written: %w", err)
 	}
 
-	if err := os.WriteFile(changelogPath, []byte(b.String()), 0o644); err != nil { // #nosec G306 -- CHANGELOG.md is a public repository file.
+	if err := writeFileAtomic(changelogPath, []byte(out)); err != nil {
 		return fmt.Errorf("write %s: %w", changelogPath, err)
 	}
-
-	for _, f := range frags {
-		if err := os.Remove(f.path); err != nil {
-			return fmt.Errorf("remove fragment %s: %w", f.path, err)
-		}
-	}
-	return nil
-}
-
-func extractReleaseVersions(raw string) map[string]bool {
-	versions := make(map[string]bool)
-	inFence := false
-	for _, line := range strings.Split(raw, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			inFence = !inFence
-			continue
-		}
-		if inFence {
-			continue
-		}
-		if m := releaseHeadingRe.FindStringSubmatch(strings.TrimRight(line, "\r")); m != nil {
-			versions[m[1]] = true
-		}
-	}
-	return versions
+	return removeFragments(pending, version)
 }
 
 func verify(changelogPath, dirPath, baseRef string, stdout io.Writer) error {
@@ -472,66 +609,25 @@ func verify(changelogPath, dirPath, baseRef string, stdout io.Writer) error {
 		return err
 	}
 
+	data, err := readFile(changelogPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", changelogPath, err)
+	}
+	parsed, err := parseChangelog(string(data))
+	if err != nil {
+		return fmt.Errorf("%s: %w", changelogPath, err)
+	}
+	if released, _ := releasedFragments(parsed, frags); len(released) > 0 {
+		return fmt.Errorf("%s: already released in %s; delete, or run make changelog-release VERSION=%s to finish that release",
+			fragmentNames(released), parsed.releases[0].version, parsed.releases[0].version)
+	}
+
 	if baseRef != "" {
-		if err := verifyChangelogUnchangedOrReleasePrep(changelogPath, baseRef); err != nil {
+		if err := checkAgainstBase(changelogPath, dirPath, baseRef, parsed, string(data), frags); err != nil {
 			return err
 		}
 	}
 
-	fmt.Fprintf(stdout, "verify-changelog: OK (%d fragment(s) valid)\n", len(frags))
+	_, _ = fmt.Fprintf(stdout, "verify-changelog: OK (%d fragment(s) valid)\n", len(frags))
 	return nil
-}
-
-func verifyChangelogUnchangedOrReleasePrep(changelogPath, baseRef string) error {
-	current, err := os.ReadFile(changelogPath) // #nosec G304 -- changelog path is an explicit CLI input.
-	if err != nil {
-		return fmt.Errorf("read %s: %w", changelogPath, err)
-	}
-
-	repoRelPath := filepath.ToSlash(filepath.Clean(changelogPath))
-	if filepath.IsAbs(changelogPath) {
-		top, err := gitOutput("rev-parse", "--show-toplevel")
-		if err != nil {
-			return fmt.Errorf("resolve git repository root: %w", err)
-		}
-		rel, err := filepath.Rel(strings.TrimSpace(string(top)), changelogPath)
-		if err != nil {
-			return fmt.Errorf("resolve relative path for %s: %w", changelogPath, err)
-		}
-		repoRelPath = filepath.ToSlash(rel)
-	}
-
-	baseBytes, err := gitOutput("show", baseRef+":"+repoRelPath)
-	if err != nil {
-		return fmt.Errorf("read %s at base ref %q: %w", repoRelPath, baseRef, err)
-	}
-
-	if bytes.Equal(baseBytes, current) {
-		return nil
-	}
-
-	baseVersions := extractReleaseVersions(string(baseBytes))
-	currentVersions := extractReleaseVersions(string(current))
-	for v := range currentVersions {
-		if !baseVersions[v] {
-			return nil
-		}
-	}
-
-	return fmt.Errorf("%s was modified without adding a new release section; add a fragment under changelog.d/<PR>-<slug>.md instead", changelogPath)
-}
-
-func gitOutput(args ...string) ([]byte, error) {
-	cmd := exec.Command("git", args...) // #nosec G204,G702 -- git arguments come from explicit verification flags.
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
-			return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
-		}
-		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
-	}
-	return stdout.Bytes(), nil
 }
