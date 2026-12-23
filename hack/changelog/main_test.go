@@ -152,7 +152,7 @@ func TestPreview_MergesExistingUnreleasedAndCustomSection(t *testing.T) {
 	if idxCustom < 0 || idxAdded < 0 || idxFixed < 0 || idxExistingFix < 0 || idxFragFix < 0 {
 		t.Fatalf("missing expected content in preview:\n%s", out)
 	}
-	if !(idxCustom < idxAdded && idxAdded < idxFixed && idxFixed < idxExistingFix && idxExistingFix < idxFragFix) {
+	if idxCustom >= idxAdded || idxAdded >= idxFixed || idxFixed >= idxExistingFix || idxExistingFix >= idxFragFix {
 		t.Fatalf("unexpected ordering in preview:\n%s", out)
 	}
 	if strings.Contains(out, "Released item") {

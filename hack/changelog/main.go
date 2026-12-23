@@ -175,7 +175,7 @@ func loadFragments(dir string) ([]fragment, error) {
 			errs = append(errs, fmt.Errorf("%s: invalid PR number %q: %w", path, m[1], err))
 			continue
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- fragment path is enumerated from the configured changelog directory.
+		data, err := os.ReadFile(path) // #nosec G304,G703 -- fragment path is enumerated from the configured changelog directory.
 		if err != nil {
 			errs = append(errs, fmt.Errorf("read %s: %w", path, err))
 			continue
@@ -370,7 +370,7 @@ func preview(changelogPath, dirPath string) (string, error) {
 		return "", err
 	}
 	var parsed parsedChangelog
-	data, err := os.ReadFile(changelogPath) // #nosec G304 -- changelog path is an explicit CLI input.
+	data, err := os.ReadFile(changelogPath) // #nosec G304,G703 -- changelog path is an explicit CLI input.
 	if err == nil {
 		parsed, err = parseChangelog(string(data))
 		if err != nil {
@@ -403,7 +403,7 @@ func release(changelogPath, dirPath, rawVersion, date string) error {
 		return err
 	}
 
-	data, err := os.ReadFile(changelogPath) // #nosec G304 -- changelog path is an explicit CLI input.
+	data, err := os.ReadFile(changelogPath) // #nosec G304,G703 -- changelog path is an explicit CLI input.
 	if err != nil {
 		return fmt.Errorf("read %s: %w", changelogPath, err)
 	}
@@ -522,7 +522,7 @@ func verifyChangelogUnchangedOrReleasePrep(changelogPath, baseRef string) error 
 }
 
 func gitOutput(args ...string) ([]byte, error) {
-	cmd := exec.Command("git", args...) // #nosec G204 -- git arguments come from explicit verification flags.
+	cmd := exec.Command("git", args...) // #nosec G204,G702 -- git arguments come from explicit verification flags.
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
