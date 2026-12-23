@@ -238,6 +238,8 @@ type Provenance struct {
 type BOMInputs struct {
 	ScraperName     string    `json:"scraperName,omitempty"`
 	ScrapeTimestamp time.Time `json:"scrapeTimestamp,omitzero"`
+	// WorkloadUID distinguishes Model instances that share one inventory key.
+	WorkloadUID string `json:"workloadUID,omitempty"`
 	// Confidence is the scraper's aggregate workload-level confidence for
 	// its own contribution. The discovery layer may further aggregate
 	// across multiple scrapers when more than one applies (v2+).
@@ -251,6 +253,9 @@ type BOMInputs struct {
 	// cap (MaxComponentsPerDocument). Zero on untruncated documents —
 	// omitempty keeps the input hash byte-identical for the clean case.
 	TruncatedComponents int `json:"truncatedComponents,omitempty"`
+	// TruncatedAdapterDeclarations counts KubeAI declarations beyond the
+	// adapter evidence budget, including those sharing a model component.
+	TruncatedAdapterDeclarations int `json:"truncatedAdapterDeclarations,omitempty"`
 	// OwnedWorkloads lists the tracked workloads this document absorbs
 	// under the ownership roll-up (Design 005), as "Kind/name", sorted.
 	// Set by the reconciler, not by scrapers; part of the input hash so

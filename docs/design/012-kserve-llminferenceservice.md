@@ -1,8 +1,8 @@
 # Design 012: KServe LLMInferenceService inventory
 
-Status: Draft, 2026-12-10, updated 2026-12-17. Tracks [#457].
-Review window: one week from the opening of the design PR, per
-[GOVERNANCE.md] and [VERSIONING.md]. Implementation follows design acceptance.
+Status: Accepted in [#459] on 2026-12-18 at the close of the one-week
+review window ([GOVERNANCE.md], [VERSIONING.md]). Tracks [#457].
+Implementation follows.
 
 ## Context
 
@@ -224,6 +224,7 @@ permissions.
   before proposing implementation for merge.
 
 [#457]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/457
+[#459]: https://github.com/GoogleCloudPlatform/k8s-aibom/pull/459
 [GOVERNANCE.md]: ../../GOVERNANCE.md#decision-making
 [VERSIONING.md]: ../../VERSIONING.md#release-cadence
 [CHANGELOG.md]: ../../CHANGELOG.md

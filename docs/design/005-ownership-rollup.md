@@ -1,15 +1,16 @@
 # Design 005: Ownership roll-up for CRD-owned workloads (+ CronJob, pod digests for CRD kinds)
 
-Status: Draft, 2026-10-02; chain table and UID rule revised 2026-10-05
+Status: Accepted in #133 on 2026-10-06; implemented in v1.6.0. Drafted
+2026-10-02; chain table and UID rule revised 2026-10-05
 after Dynamo/Grove maintainer review on the PR. Implementation note: a
 Pod source maps pod create/delete/digest events to the owning root
 through the chain, so the owner's document follows its descendants'
 pods without the children re-triggering it. Implements Design 003 §3;
 tracks #126.
-Targets the v1.6 train; on the critical path for the AICR
-Dynamo-pairing qualification (without it, every Dynamo graph reports
-one AIBOM for the graph plus one per component Deployment). Review
-window stated on the PR. Depends on Design 004 (the supervisor is
+Targeted the v1.6 train; it was on the critical path for the AICR
+Dynamo-pairing qualification (without it, every Dynamo graph reported
+one AIBOM for the graph plus one per component Deployment). The review
+window was stated on the PR. Depends on Design 004 (the supervisor is
 where the new `DynamoComponentDeployment` watch lives).
 
 ## Context

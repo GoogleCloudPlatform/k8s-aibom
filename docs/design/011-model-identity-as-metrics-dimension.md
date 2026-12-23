@@ -1,6 +1,7 @@
 # Design 011: model identity as a metrics dimension
 
-Status: Proposed 2026-11-19. Targets v1.8.0. Tracks #411; review there.
+Status: Accepted in #412 on 2026-11-25; implemented in #413 for v1.8.0.
+Tracks #411.
 (Numbered 011 because the roadmap reserves 008–010 for the KubeAI,
 agent-sandbox and kagent lenses.)
 
@@ -85,17 +86,17 @@ aibom_pod_info{namespace, pod, workload_kind, workload_name, category,
   summary; a workload with no model identity has one series with
   `model=""`. `runtime` and `runtime_version` are the summary's runtime
   (first detected, as the summary already does); empty when none.
-- One `aibom_pod_info` series per owned pod per model. It carries the
-  workload `category` so a consumer can select one kind of workload
-  (`category="inference"` for serving cost) without a second join. The pod set is
-  the one the per-kind reconcilers already gather for digest
-  resolution (`scraper.Workload.Pods`), so it is exactly the pods the
-  document's evidence came from. Rolled-up workloads (Design 005)
-  contribute their pods to the root's series.
-- Source of truth is the status summary, so the series say what the
-  AIBOM says. They are refreshed on every reconcile, including the
-  unchanged-input fast path, because pod membership changes without the
-  document changing.
+- One `aibom_pod_info` series per owned pod, model, and distinct served
+  name. The `served_model` label is empty when no served name is known.
+  The workload `category` lets consumers select a category such as
+  `inference` without a second join. The per-kind reconcilers use the
+  same pod set for digest evidence (`scraper.Workload.Pods`). Rolled-up
+  workloads (Design 005) contribute their pods to the root's series.
+- The status summary supplies the metric labels. For KubeAI Models, the
+  pod series also include the indexed aliases in the BOM
+  ([Design 008](008-kubeai-lens.md)). The series are refreshed on every
+  reconcile, including the unchanged-input fast path, because pod
+  membership can change independently of the document.
 - Removal: the workload reconcilers forget a workload's series when
   they delete its AIBOM (namespace no longer opted in, kind no longer
   allowed, roll-up, no inference signal). A small reconciler on AIBOM
@@ -103,9 +104,12 @@ aibom_pod_info{namespace, pod, workload_kind, workload_name, category,
   with its workload, which the workload reconcilers never see. After a
   controller restart the series repopulate on the startup resync.
 
-The reference join, which is the whole feature (amended for #451: usage
-is summed per pod and the inventory reduced to one series per pod per
-model, so a pod with two model entries does not break the join):
+Before joining usage with `aibom_pod_info`, aggregate the inventory
+with `max by` over the labels the query needs. The shipped recording
+rules keep `namespace`, `pod`, and `model`, plus `runtime` where used.
+Leaving `served_model` out of the grouping collapses aliases for the
+same model. This example sums CPU usage per pod and attributes it to
+each distinct model on that pod (#451).
 
 ```promql
 sum by (model) (
@@ -124,15 +128,12 @@ never changes.
 
 ### 2. Cardinality
 
-Series count is workloads × models + pods × models, bounded by the
-inventory the controller already holds and the pods it already lists.
-At the perf baseline (1,001 workloads, one model each, one pod each)
-that is about 2,000 series, comparable to one `kube_pod_info` per pod.
-Label values are the identities as written, truncated the way the
-document truncates component names. Workloads with many pods
-(DaemonSets, large replica counts) produce one pod series per pod; a
-`metrics.workloadInfo.maxPodsPerWorkload` cap is not introduced in v1
-but the values.yaml documents the count so operators can decide.
+At the perf baseline (1,001 workloads, one pod and one model each, at
+most one served name per model) the total is about 2,000 series,
+comparable to `kube_pod_info` at the same scale. Additional pods, models,
+and served names increase the pod series count. Label values follow
+inventory identities and the document's truncation rules.
+There is no per-workload pod cap.
 
 ### 3. Served model name
 
@@ -194,7 +195,7 @@ on that proposal being accepted; the series are useful on their own.
 | AIBOM deleted with its workload | AIBOM delete reconciler forgets the series within one event |
 | Controller restart | series absent until the startup resync reconciles each workload; no stale series survive a restart |
 | Pod list unavailable (API error) | reconcile returns the error as today; series keep the last pod set until the next successful reconcile |
-| Workload with many models | one series per model; the dashboard divides nothing, so a two-model workload is counted under both, and the page says so |
+| Workload with many models | the dashboard attributes a pod's usage to each model it serves |
 | `--served-model-name` with several names | first name recorded; the others are in the args and visible to auditors through the document's locator |
 
 ## Testing

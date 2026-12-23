@@ -49,9 +49,12 @@ import (
 //     tell. Under --runtime, such a row is matched against its summary
 //     runtime, which names only one; if that does not match, the row is
 //     left out and named in a stderr warning, even after "0 matches".
-//     Zero matches is never proof of absence: namespaces that are
-//     not opted in, unattributed images, and unresolved digests are all
-//     invisible here by design.
+//     Under --pool, a row whose summary cannot say (written before the
+//     controller recorded pool membership, or while the controller could
+//     not read InferencePools) is shown, not excluded, with a stderr
+//     warning. Zero matches is never proof of absence: namespaces that
+//     are not opted in, unattributed images, and unresolved digests are
+//     all invisible here by design.
 
 type findFilter struct {
 	runtime string // exact match on any status.summary runtime or any runtime in the inline document
@@ -59,6 +62,7 @@ type findFilter struct {
 	image   string // substring on container image.reference (inline document)
 	digest  string // sha256 hex, bare or sha256:-prefixed; exact if 64 chars, else prefix (inline document)
 	signed  string // unsigned | claimed | verified — any model in that state
+	pool    string // exact InferencePool name in status.summary.inferencePools (Design 007 §2)
 }
 
 func (f findFilter) needsDocument() bool { return f.image != "" || f.digest != "" }
@@ -296,6 +300,43 @@ func findMatch(u *unstructured.Unstructured, f findFilter) (matched bool, facts 
 	return true, facts, unavailable
 }
 
+// Pool-membership lookup states the controller writes to
+// status.summary.inferencePoolLookup.
+const (
+	poolLookupKnown       = "known"
+	poolLookupUnavailable = "unavailable"
+)
+
+// poolMatch evaluates --pool against a row's summary. A pool is matched
+// by its exact name; pools are namespaced, and the namespace scope of the
+// command (-n, or -A for every namespace) already applies, since the
+// summary's pools are in the workload's namespace.
+//
+// matched is false only when the summary establishes that the workload
+// is not in the pool: the lookup state is "known" and the name is not
+// listed, or the workload is not an inference workload, whose membership
+// is never evaluated. unchecked names why a row that is kept could not
+// be evaluated: "unavailable" when the controller could not read
+// InferencePools (the listed pools are the membership last published),
+// "no pool lookup" for a summary written before the controller recorded
+// pool membership. Such a row is shown, never silently excluded.
+func poolMatch(u *unstructured.Unstructured, want string) (matched bool, unchecked string) {
+	category, _, _ := unstructured.NestedString(u.Object, "status", "summary", "workload", "category")
+	if category != "" && category != "inference" {
+		return false, ""
+	}
+	lookup, _, _ := unstructured.NestedString(u.Object, "status", "summary", "inferencePoolLookup")
+	switch lookup {
+	case poolLookupKnown:
+		pools, _, _ := unstructured.NestedStringSlice(u.Object, "status", "summary", "inferencePools")
+		return slices.Contains(pools, want), ""
+	case poolLookupUnavailable:
+		return true, "unavailable"
+	default:
+		return true, "no pool lookup"
+	}
+}
+
 // summaryRuntimes returns the runtime names in status.summary: every
 // entry of runtimes, or the single runtime a controller older than
 // runtimes wrote. complete is true when the runtimes list is present,
@@ -373,10 +414,18 @@ func runFind(items iter.Seq2[*unstructured.Unstructured, error], f findFilter, w
 	tw := tabwriter.NewWriter(&table, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAMESPACE\tKIND\tNAME\tRUNTIME\tMODELS\tIMAGES\tSIGNED\tCONFIDENCE")
 	matches := 0
-	var unavailableRows, summaryOnlyRows []string
+	var unavailableRows, summaryOnlyRows, poolUncheckedRows []string
 	for u, err := range items {
 		if err != nil {
 			return err
+		}
+		poolUnchecked := ""
+		if f.pool != "" {
+			inPool, why := poolMatch(u, f.pool)
+			if !inPool {
+				continue
+			}
+			poolUnchecked = why
 		}
 		matched, facts, unavailable := findMatch(u, f)
 		if !matched {
@@ -386,6 +435,9 @@ func runFind(items iter.Seq2[*unstructured.Unstructured, error], f findFilter, w
 			continue
 		}
 		matches++
+		if poolUnchecked != "" {
+			poolUncheckedRows = append(poolUncheckedRows, u.GetNamespace()+"/"+u.GetName()+" ("+poolUnchecked+")")
+		}
 		get := func(fields ...string) string {
 			v, _, _ := unstructured.NestedString(u.Object, fields...)
 			return v
@@ -422,6 +474,10 @@ func runFind(items iter.Seq2[*unstructured.Unstructured, error], f findFilter, w
 		if len(unavailableRows) > 0 && f.needsDocument() {
 			fmt.Fprintf(errw, "warning: %d row(s) have no readable inline document (external sink, truncated, not written yet, or unreadable), so the image/digest filter could not be evaluated for them; they are shown, not excluded: %s\n",
 				len(unavailableRows), strings.Join(unavailableRows, ", "))
+		}
+		if len(poolUncheckedRows) > 0 {
+			fmt.Fprintf(errw, "warning: %d row(s) have no InferencePool membership the summary can confirm (unavailable: the controller could not read InferencePools, so the pools listed are the last published; no pool lookup: written by a controller that did not record pool membership), so --pool could not be evaluated for them; they are shown, not excluded: %s\n",
+				len(poolUncheckedRows), strings.Join(poolUncheckedRows, ", "))
 		}
 	}
 	// Printed after "0 matches" too: that answer must not read as

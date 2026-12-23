@@ -12,57 +12,81 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Build the five sample k8s-aibom documents for the lineage-verdict mapping.
+"""Build the sample k8s-aibom documents for the lineage-verdict mapping.
 
 Usage: build_samples.py <dir with the upstream records> <k8s-aibom golden document> <output dir>
 
-Input: the three decision records and runs from RedHatResearch/aibom-security
-(draft PR 100, docs/records/ and provenancebench/records/carrier-cdx.json), fetched
-by the reader, and a real k8s-aibom output document (this repository's golden file).
-Output: one CycloneDX 1.6 document per case, plus case 1 without digest binding
-and case 1 with a second, conflicting outcome property.
-The upstream records are read for their field values and referenced by URL; their
-bytes are not copied into the output.
-Nothing here is implemented in k8s-aibom; the k8s-aibom:lineage:* names are a
-proposal for discussion.
+Input: the decision and run records of lineage cases 1 to 4 from
+RedHatResearch/aibom-security (pull request 100,
+provenancebench/records/fixtures/valid/lineage/cases/ at the commit named in
+UPSTREAM below), fetched by the reader as case-N.json and case-N-run.json,
+and a real k8s-aibom output document (this repository's golden file).
+
+Output: one CycloneDX 1.6 document per case, plus case 1 in three other
+situations: with only a model-signing root digest (no file manifest), with no
+binding at all, and with a second, conflicting outcome property.
+
+The upstream records are read for their field values and referenced by URL;
+their bytes are not copied into the output. Nothing here is implemented in
+k8s-aibom; the k8s-aibom:lineage:* names are a proposal for discussion.
 """
-import base64, copy, hashlib, json, sys
+import copy, hashlib, json, sys
 
 src, golden_path, out = sys.argv[1], sys.argv[2], sys.argv[3]
+
+UPSTREAM = "https://github.com/RedHatResearch/aibom-security/blob/abfd474f5a7c7b6f5dd64c25f5f4351e33c7ef14"
+CASES_DIR = "provenancebench/records/fixtures/valid/lineage/cases"
+# The model-signing (OMS) root digest of the running model in the samples. It
+# is a different construction from the record's rep:manifest digest and is
+# never compared with it.
+OMS_ROOT = "7c1e5a0f4b9d2e8a6f3c1b0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f"
+MODEL = "example/x"
+
 
 def load(name):
     with open(f"{src}/{name}") as f:
         return json.load(f)
 
+
 def canonical(obj):
-    # RFC 8785 for this data: the records hold strings, nulls, arrays and
-    # objects only (numbers are carried as strings), so sorted keys and
-    # minimal separators give the canonical bytes.
+    # RFC 8785 for this data: the records hold strings, integers, nulls,
+    # arrays and objects only (scores are decimal strings), so sorted keys
+    # and minimal separators give the canonical bytes.
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
-with open(golden_path) as f:
-    golden = json.load(f)
-carrier = load("carrier-cdx.json")
 
-# Self-check: the canonical bytes of case 1 must equal what upstream attached.
-case1 = load("case-1.json")
-upstream_b64 = carrier["declarations"]["evidence"][0]["data"][0]["contents"]["attachment"]["content"]
-assert base64.b64decode(upstream_b64) == canonical(case1), "canonical form differs from upstream carrier"
+def record_id(record):
+    body = {k: v for k, v in record.items() if k != "id"}
+    return "sha256:" + hashlib.sha256(canonical(body)).hexdigest()
 
-UPSTREAM = "https://github.com/RedHatResearch/aibom-security/blob/35875bc3aff0fd9d6ebba704a5e9f5c28ff2de9a"
-TESTED = "7c1e5a0f4b9d2e8a6f3c1b0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f"
-MODEL = "example/x"
 
-def digest_of(record, role, alg="sha256"):
-    for i in record["inputs"]:
-        if i["role"] == role and alg in i["ref"]["digest"]:
-            return i["ref"]["digest"][alg]
-    return None
+def tested_manifest(record):
+    found = [s["digest"]["value"] for s in record["subjects"]
+             if s["role"] == "tested" and s["type"] == "rep:manifest" and s["digest"]["alg"] == "sha256"]
+    assert len(found) == 1, "expected one tested rep:manifest subject"
+    return found[0]
+
+
+def check_pair(decision, run):
+    """Refuse to build from records that do not hold together."""
+    assert decision["kind"] == "decision" and run["kind"] == "run"
+    assert record_id(decision) == decision["id"], "decision id is not the digest of its content"
+    assert record_id(run) == run["id"], "run id is not the digest of its content"
+    assert [o["id"] for o in decision["observations"]] == [run["id"]], "decision does not cite this run"
+    assert decision["decision"]["coverage"] == run["run"]["coverage"], "decision coverage differs from the run's"
+    assert tested_manifest(decision) == tested_manifest(run), "decision and run test different subjects"
+
 
 def prop(name, value):
     return {"name": name, "value": value}
 
-def build(case, run, bound, case_file, run_file):
+
+with open(golden_path) as f:
+    golden = json.load(f)
+
+
+def build(decision, run, binding, decision_file, run_file):
+    """binding: 'manifest', 'oms-root' or 'name-only'."""
     doc = copy.deepcopy(golden)
     model = next(c for c in doc["components"] if c["type"] == "machine-learning-model")
     old_name = model["name"]
@@ -73,78 +97,103 @@ def build(case, run, bound, case_file, run_file):
         dep["dependsOn"] = [d.replace(old_name, MODEL) for d in dep.get("dependsOn", [])]
     props = model["properties"]
 
-    if bound:
-        # Design 002, digest over name: the workload declares a content digest,
-        # a model signature verifies against an operator trust root with a
-        # signer-identity constraint, and the signed manifest root digest
+    if binding in ("manifest", "oms-root"):
+        # Design 002, digest over name: the workload declares a content
+        # digest, a model signature verifies against an operator trust root
+        # with a signer-identity constraint, and the signed root digest
         # equals the declared digest. Only then does the document carry a
-        # content hash for the model.
-        model["hashes"] = [{"alg": "SHA-256", "content": TESTED}]
+        # content hash for the model. That hash is the OMS root.
+        model["hashes"] = [{"alg": "SHA-256", "content": OMS_ROOT}]
         props += [
             prop("k8s-aibom:security:signing:status", "verified"),
             prop("k8s-aibom:security:signing:outcome", "verified"),
             prop("k8s-aibom:security:signing:identity", "https://github.com/example/x/.github/workflows/release.yml@refs/tags/r7"),
         ]
 
-    rid = case["id"]
+    subject = "sha256:" + tested_manifest(decision)
+    params = decision["claim"]["parameters"]
+    relation = params["declared_relation"]
+    cov = decision["decision"]["coverage"]
     props += [
-        prop("k8s-aibom:lineage:record", rid),
-        prop("k8s-aibom:lineage:binding", "digest" if bound else "name-only"),
-        prop("k8s-aibom:lineage:subject", "sha256:" + case["subjects"][0]["digest"]["sha256"]),
-        prop("k8s-aibom:lineage:relation", case["payload"]["value"]["relation"]),
-        prop("k8s-aibom:lineage:candidate", "sha256:" + digest_of(case, "candidate")),
-        prop("k8s-aibom:lineage:referenceSet", "sha256:" + digest_of(case, "reference_set")),
-        prop("k8s-aibom:lineage:status", case["status"]),
-        prop("k8s-aibom:lineage:outcome", case["outcome"]),
+        prop("k8s-aibom:lineage:record", decision["id"]),
+        prop("k8s-aibom:lineage:binding", binding),
+        prop("k8s-aibom:lineage:subject", subject),
+        prop("k8s-aibom:lineage:subject:type", "rep:manifest"),
     ]
-    cov = run.get("coverage", {})
+    if binding == "manifest":
+        # The file manifest of the running model, in the record's own
+        # construction, recomputed from the per-file digests in the verified
+        # signature. In the samples it equals the record's tested manifest.
+        props += [
+            prop("k8s-aibom:lineage:deployed:manifest", subject),
+            prop("k8s-aibom:lineage:deployed:manifest:source", "signed-file-list"),
+        ]
     props += [
-        # The run the decision cites: an attempt can abstain ("cannot_analyse")
-        # while the decision about it is still a valid, recorded judgment.
-        prop("k8s-aibom:lineage:run:status", run["status"]),
-        prop("k8s-aibom:lineage:run:coverage", f'{cov.get("examined")}/{cov.get("total")} {cov.get("unit")}'),
+        prop("k8s-aibom:lineage:mode", params["mode"]),
+        prop("k8s-aibom:lineage:relation", f'{relation["scheme"]} {relation["term"]}'),
+        prop("k8s-aibom:lineage:candidate", "sha256:" + params["candidate"]["digest"]["value"]),
+        prop("k8s-aibom:lineage:referenceSet", "sha256:" + params["referenceSet"]["digest"]["value"]),
+        prop("k8s-aibom:lineage:state", decision["lifecycle"]["state"]),
+        prop("k8s-aibom:lineage:outcome", decision["decision"]["outcome"]),
+        prop("k8s-aibom:lineage:coverage", f'{cov["examined"]}/{cov["total"]} {cov["unit"]}'),
+        # The run the decision cites: an attempt can abstain
+        # ("cannot_analyse") while the decision about it is still a valid
+        # judgment.
+        prop("k8s-aibom:lineage:run", run["id"]),
+        prop("k8s-aibom:lineage:run:status", run["run"]["status"]),
     ]
-    for i, reason in enumerate(case.get("reasons", [])):
+    score = decision["result"]["value"]["score"]
+    if score["value"] is not None:
+        # Absent when the comparison produced no score: null is not zero.
+        props.append(prop("k8s-aibom:lineage:score", f'{score["value"]} {score["unit"]}'))
+    for i, reason in enumerate(decision["decision"].get("reasons", [])):
         props.append(prop("k8s-aibom:lineage:reason" + (f":{i}" if i else ""), reason))
+    policy = decision["policy"]
     props += [
-        prop("k8s-aibom:lineage:issuer", case["issuer"]),
-        # The record's carrier signature checked against an operator trust root
-        # that maps issuers to keys: "verified", or "claimed" when no such
+        prop("k8s-aibom:lineage:issuer", decision["issuer"]),
+        # The record's signature checked against an operator trust root that
+        # maps issuers to keys: "verified", or "claimed" when no such
         # constraint is configured. Same split as security:signing:status.
         prop("k8s-aibom:lineage:issuer:status", "verified"),
-        prop("k8s-aibom:lineage:policy", f'{case["policy"]["id"]}@{case["policy"]["version"]} sha256:{case["policy"]["digest"]["sha256"]}'),
-        prop("k8s-aibom:lineage:issuedAt", case["issuedAt"]),
-        prop("k8s-aibom:lineage:expires", case["expires"]),
+        prop("k8s-aibom:lineage:policy", f'{policy["id"]}@{policy["version"]} sha256:{policy["digest"]["value"]}'),
+        prop("k8s-aibom:lineage:issuedAt", decision["issuedAt"]),
+        prop("k8s-aibom:lineage:expires", decision["lifecycle"]["expiresAt"]),
     ]
 
     # The records are referenced, not copied: the decision by its
     # content-addressed id and its location at a pinned commit, the run the
-    # same way. A controller would more likely carry a reference than the
-    # bytes; the upstream CycloneDX carrier shows the embedded form.
+    # same way.
     model["externalReferences"] = [
-        {"type": "attestation", "url": f"{UPSTREAM}/docs/records/{case_file}", "comment": f"lineage decision record {rid}"},
-        {"type": "evidence", "url": f"{UPSTREAM}/docs/records/{run_file}", "comment": f"lineage run record {run['id']} cited by the decision"},
+        {"type": "attestation", "url": f"{UPSTREAM}/{CASES_DIR}/{decision_file}", "comment": f"lineage decision record {decision['id']}"},
+        {"type": "evidence", "url": f"{UPSTREAM}/{CASES_DIR}/{run_file}", "comment": f"lineage run record {run['id']} cited by the decision"},
     ]
     return doc
 
-cases = {
-    "case-1-known-parent": ("case-1.json", "run-1.json", True),
-    "case-2-incompatible": ("case-2.json", "run-2.json", True),
-    "case-3-insufficient-evidence": ("case-3.json", "run-3.json", True),
-    "case-1-record-not-bound": ("case-1.json", "run-1.json", False),
-}
-for name, (c, r, bound) in cases.items():
-    doc = build(load(c), load(r), bound, c, r)
+
+def write(name, doc):
     with open(f"{out}/{name}.cdx.json", "w") as f:
         json.dump(doc, f, indent=2, ensure_ascii=False)
         f.write("\n")
     print("wrote", name)
+
+
+samples = [
+    ("case-1-known-parent", 1, "manifest"),
+    ("case-2-incompatible", 2, "manifest"),
+    ("case-3-insufficient-evidence", 3, "manifest"),
+    ("case-4-abstention-band", 4, "manifest"),
+    ("case-1-oms-root-only", 1, "oms-root"),
+    ("case-1-record-not-bound", 1, "name-only"),
+]
+for name, n, binding in samples:
+    decision, run = load(f"case-{n}.json"), load(f"case-{n}-run.json")
+    check_pair(decision, run)
+    doc = build(decision, run, binding, f"case-{n}.json", f"case-{n}-run.json")
+    write(name, doc)
     if name == "case-1-known-parent":
         # The same document with the outcome stated a second time, differently.
         # A reader that takes the first value passes it; gate.sh holds.
-        model = next(c for c in doc["components"] if c["type"] == "machine-learning-model")
+        conflicting = copy.deepcopy(doc)
+        model = next(c for c in conflicting["components"] if c["type"] == "machine-learning-model")
         model["properties"].append(prop("k8s-aibom:lineage:outcome", "contradicted"))
-        with open(f"{out}/case-1-conflicting-outcome.cdx.json", "w") as f:
-            json.dump(doc, f, indent=2, ensure_ascii=False)
-            f.write("\n")
-        print("wrote case-1-conflicting-outcome")
+        write("case-1-conflicting-outcome", conflicting)

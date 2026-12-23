@@ -1,21 +1,22 @@
 # Design 002: Sigstore/Rekor verifier — the `verified` signature tier
 
-Status: Draft (2026-08-25); **amended 2026-09-08 and 2026-09-09 after
+Status: Accepted in #55 on 2026-09-17; implemented in v1.5.0. Drafted
+2026-08-25; **amended 2026-09-08 and 2026-09-09 after
 external review** (credit: @Santoshkumarpuppala, review on #55 and
 model-transparency#659) — first, §3's binding rules were rewritten
 when review showed the original subject-*name* gate was
 self-upgradable under default configuration; second, mismatch
 precedence was corrected so a format-permitted rename cannot block a
-satisfied digest binding (digest over name). The review window is
+satisfied digest binding (digest over name). The review window was
 **extended through 2026-09-16** for the amended sections (§2
 identities, §3, §4, §6, Goal). Published for open review
 before any code (a standing commitment on
 [issue #8](https://github.com/GoogleCloudPlatform/k8s-aibom/issues/8)).
-Review is invited from anyone consuming or producing model signatures —
+Review was invited from anyone consuming or producing model signatures —
 the sigstore / OpenSSF model-signing community especially, since this
-would be among the first runtime consumers of that format — and from
+was expected to be among the first runtime consumers of that format — and from
 downstream distributions (NVIDIA AICR is the first known consumer).
-Ships as v1.5.0 per VERSIONING.md (additive MINOR).
+Shipped as v1.5.0 per VERSIONING.md (additive MINOR).
 
 ## Context
 

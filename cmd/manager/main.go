@@ -348,6 +348,8 @@ func main() {
 	// per role, with role-rooted locators (Design 007 §1).
 	dsetBase := inferenceBase
 	dsetBase.Scraper = scraper.NewDisaggregatedSetScraper(sigVerifier)
+	kubeAIBase := inferenceBase
+	kubeAIBase.Scraper = scraper.NewKubeAIModelScraper()
 
 	// Design 011: forget a deleted AIBOM's identity series when the
 	// workload reconcilers never see the deletion (owner GC).
@@ -395,6 +397,7 @@ func main() {
 			(&controller.NIMServiceReconciler{WorkloadReconciler: nimBase}).Watch(),
 			(&controller.LeaderWorkerSetReconciler{WorkloadReconciler: lwsBase}).Watch(),
 			(&controller.DisaggregatedSetReconciler{WorkloadReconciler: dsetBase}).Watch(),
+			(&controller.KubeAIModelReconciler{WorkloadReconciler: kubeAIBase}).Watch(),
 			pools.Watch(),
 		}, nil); err != nil {
 		log.Error(err, "unable to set up third-party watches")

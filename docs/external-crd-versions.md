@@ -152,6 +152,35 @@ Minimal test-only Grove CRDs live under `config/crd/external/`.
 
 ## Pinned CRDs
 
+### KubeAI `kubeai.org/v1.Model`
+
+**Tested against the API shape in [KubeAI v0.25.1].** The Model CRD is
+namespaced and the lens reads the served `v1` version. Its watch starts
+when `models.kubeai.org` becomes ready and the workload-kind allowlist
+permits `kubeai.org/Model`. Both namespace opt-in and the usual
+third-party watch recovery apply.
+
+**Scraper:** `internal/scraper/kubeai.go` (`inference.kubeai`).
+**Reconciler:** `internal/controller/kubeai_controller.go`.
+
+The lens reads `spec.engine`, `spec.url`, `spec.adapters[].{name,url}`,
+`spec.image`, and the vLLM served-name argument from `spec.args`.
+It matches direct controller owner references by group, kind, name and UID.
+It reads only the `server` image and its status image ID from owned Pods.
+See [Design 008](design/008-kubeai-lens.md) for the evidence and alias rules.
+
+URLs longer than 1,024 characters use a stable `sha256:<hex>` identity in
+the document, summary, and metrics. The lens considers the first 256 adapter
+declarations in order and records any omissions under
+`k8s-aibom:truncation:adapter-declarations-dropped`. The separate
+256-component document limit gives runtime, base model, and image evidence
+priority over adapter-only components. Omitted components are counted as
+`components-dropped:<n>` in `k8s-aibom:truncation:applied`.
+
+**Test-only minimal CRD:** [`config/crd/external/kubeai.org_models.yaml`](../config/crd/external/kubeai.org_models.yaml).
+
+[KubeAI v0.25.1]: https://github.com/kubeai-project/kubeai/blob/v0.25.1/api/k8s/v1/model_types.go
+
 ### KServe `serving.kserve.io/v1beta1.InferenceService`
 
 **Scraper:** `internal/scraper/kserve.go` (`KServeInferenceServiceScraper`,
@@ -436,8 +465,9 @@ and batch templates, LeaderWorkerSet leader/worker templates, each
 DisaggregatedSet role's templates and each Dynamo component's (and
 component role's) `podTemplate`. Live Pods, labels a webhook adds to
 Pods, and the workload's own `metadata.labels` never count. KServe
-InferenceService and NIMService declare no Pod template the scraper
-reads and so never match. A match records the pool's configured
+InferenceService, NIMService and KubeAI Model declare no Pod template the
+scraper reads and so never match. Models can publish independently of
+the InferencePool view. A match records the pool's configured
 selector only: no pod ownership, model identity, digest, Gateway route,
 Endpoint Picker health or traffic is inferred.
 
@@ -457,11 +487,33 @@ equals the hash without pool facts. Membership facts, never the view's
 availability, enter the input hash, so temporary availability changes
 alone re-emit nothing; confirmed removal changes the membership facts.
 
+**Status summary (Part 2b).** `status.summary.inferencePools` lists the
+names of the pools the document records, sorted, and
+`status.summary.inferencePoolLookup` says whether they were established:
+`known` from a usable view or a confirmed CRD removal, `unavailable`
+while the view is unavailable (the list is then the membership last
+published). The summary is written in the same status update as the
+document, so a summary that records a lookup state and no pools proves
+an external or truncated document carries no pool facts, also after a
+controller restart. (A summary read from a cache that has not yet caught
+up with a newer document this process wrote is not used as that proof.)
+The lookup state never enters the input hash: an outage and its recovery
+update the summary only, and nothing is emitted. The view is per
+process and starts unavailable, so after a controller restart or leader
+change summaries read `unavailable` until the new pool list syncs, and
+then `known` again; likewise when a removed CRD is installed again.
+`kubectl aibom find --pool` shows such rows with a warning instead of
+excluding them.
+
 **Known limitation.** The in-memory record does not survive a
 controller restart, and sinks are write-only. So after a restart, for an
-AIBOM whose document is external or truncated and whose stored input
-hash does not prove it had no pool facts, published membership cannot
-be determined while the view is unavailable. The controller then leaves
+AIBOM whose document is external or truncated, whose summary lists
+pools (it names them but not their Endpoint Pickers) or predates the
+pool fields, and whose stored input hash does not prove it had no pool
+facts, published membership cannot be determined while the view is
+unavailable. A summary that recorded `known` is changed to
+`unavailable` meanwhile (a summary that predates the pool fields keeps
+no lookup state). The controller then leaves
 that document unchanged and retries (logged at V(1)) rather than risk
 removing facts; it is updated as soon as the view is readable. If the
 CRD has been absent since startup, such a document waits until the CRD

@@ -89,6 +89,7 @@ fact so an auditor can trace it back without cluster access.
 | `k8s-aibom:evidence:confidence` / `k8s-aibom:evidence:confidence:<i>` | On the same merged component only: the confidence of the first-found source and of the i-th further source. Absent on a component read from one source, whose `k8s-aibom:confidence` is that source's. |
 | `k8s-aibom:redaction:applied` | Present when a field of this component was redacted at emission; value names the redaction class. Redaction is recorded, never silent. |
 | `k8s-aibom:truncation:applied` | On `metadata.properties`, present when the per-document component cap dropped components; value `components-dropped:<n>`. |
+| `k8s-aibom:truncation:adapter-declarations-dropped` | On `metadata.properties`, count of KubeAI adapter declarations beyond the first 256, including declarations that would share a model component. Omitted when zero. |
 
 ## `k8s-aibom:runtime`, `k8s-aibom:identity`, `k8s-aibom:image`, `k8s-aibom:container`, `k8s-aibom:volume`, `k8s-aibom:dataset`, `k8s-aibom:dependency`, `k8s-aibom:model`
 
@@ -101,7 +102,7 @@ fact so an auditor can trace it back without cluster access.
 | `k8s-aibom:identity:source` | Where the identity came from when not a container field (`kserve.storageUri`, `dynamo.modelRef`, `nim.imagePath`). |
 | `k8s-aibom:identity:envVarName` / `k8s-aibom:identity:argFlag` / `k8s-aibom:identity:annotation` | The env var, arg flag or annotation key that carried the identity. For a model arg expanded from `$(VAR_NAME)`, `envVarName` names the referenced variable (several comma-separated, in order of first appearance); for a model env var expanded the same way, they follow the variable's own name. |
 | `k8s-aibom:identity:servedModelName` | Name the serving engine uses for the model, such as the name set by vLLM's `--served-model-name`. For the KubeAI lens proposed in [Design 008](design/008-kubeai-lens.md#adapter-identity), this holds the base model's served name when known, or the first alias for an adapter-only URL. |
-| `k8s-aibom:identity:servedModelName:<i>` | Additional aliases for the same model component, proposed in Design 008. Index from `1` in adapter declaration order. Each alias uses the same suffix as its evidence locator. |
+| `k8s-aibom:identity:servedModelName:<i>` | Additional aliases for the same model component, proposed in Design 008. Index from `1` in adapter declaration order. Each alias uses the same suffix as its evidence locator. The indexed alias is omitted when the corresponding declaration has no name, so suffixes can have gaps. |
 | `k8s-aibom:image:reference` | Image reference as written in the workload. |
 | `k8s-aibom:image:repository` / `k8s-aibom:image:tag` | Repository and tag when the source API splits them (NIMService). |
 | `k8s-aibom:container:name` | Container name within the pod template. |

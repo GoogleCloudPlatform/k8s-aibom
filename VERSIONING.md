@@ -29,6 +29,10 @@ version:
    `--model` and `HF_MODEL_ID`) reports one entry where it used to
    report one per source. The schema is unchanged; the CHANGELOG's
    "One model component per name (v1.8.0)" section has the details.
+   `status.summary.models[].servedName` remains a single primary alias.
+   The KubeAI lens can derive it from Model declarations. Additional
+   aliases for the same model identity appear in the BOM document and in
+   the Pod metric's `served_model` label.
 2. **The emitted CycloneDX 1.6 ML-BOM document shape**, including the
    confidence model (declared / inferred / unresolved / verified),
    evidence locators, and signature status semantics (unsigned / claimed /

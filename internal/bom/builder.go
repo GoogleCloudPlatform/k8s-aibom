@@ -237,6 +237,10 @@ func buildMetadataProperties(inputs *scraper.BOMInputs, opts BuildOptions) *[]cd
 		props = append(props, prop("aibom.truncation.applied",
 			fmt.Sprintf("components-dropped:%d", inputs.TruncatedComponents)))
 	}
+	if inputs.TruncatedAdapterDeclarations > 0 {
+		props = append(props, prop("aibom.truncation.adapter-declarations-dropped",
+			strconv.Itoa(inputs.TruncatedAdapterDeclarations)))
+	}
 	// Absorbed workloads (Design 005): one indexed property each, so a
 	// consumer can see which StatefulSets, Deployments or Jobs this
 	// document stands in for.

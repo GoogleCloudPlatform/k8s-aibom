@@ -18,11 +18,40 @@ package bom
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/k8s-aibom/internal/scraper"
 )
+
+// IndexedServedModelNames returns additional aliases for Pod attribution.
+// Apply the document's redaction boundary here too, including on reconciles
+// that reuse published status and do not build a new document.
+func IndexedServedModelNames(components []scraper.Component) map[string][]string {
+	var aliases map[string][]string
+	for _, component := range components {
+		if component.Type != scraper.ComponentMLModel {
+			continue
+		}
+		for key, value := range component.Properties {
+			if value == "" || !strings.HasPrefix(key, "identity.servedModelName.") {
+				continue
+			}
+			if aliases == nil {
+				aliases = make(map[string][]string)
+			}
+			model, _ := redactString(component.Name)
+			alias, _ := redactString(value)
+			aliases[model] = append(aliases[model], alias)
+		}
+	}
+	for model, names := range aliases {
+		slices.Sort(names)
+		aliases[model] = slices.Compact(names)
+	}
+	return aliases
+}
 
 // Output sanitization (issue #57). Every string that reaches an emitted
 // document passes through redactString at the BOM-build boundary. The
