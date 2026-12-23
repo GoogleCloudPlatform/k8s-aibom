@@ -43,6 +43,7 @@ import (
 
 	aibomv1beta1 "github.com/GoogleCloudPlatform/k8s-aibom/api/v1beta1"
 	"github.com/GoogleCloudPlatform/k8s-aibom/internal/bom"
+	"github.com/GoogleCloudPlatform/k8s-aibom/internal/config"
 	"github.com/GoogleCloudPlatform/k8s-aibom/internal/scraper"
 	"github.com/GoogleCloudPlatform/k8s-aibom/internal/sink"
 )
@@ -575,6 +576,31 @@ func waitEmitted(t *testing.T, ds *docSink, name string, facts []pm, wants ...st
 	return n
 }
 
+// requireExternalDocument fails unless the AIBOM's document lives in an
+// external sink. With an inline copy the controller reads published
+// facts from the document itself, and a test of the other proofs would
+// pass without exercising them.
+func requireExternalDocument(t *testing.T, a *aibomv1beta1.AIBOM) {
+	t.Helper()
+	d := a.Status.BOMDocument
+	if d == nil || d.External == nil || d.Inline != nil {
+		t.Fatalf("the document must be external for this test: %+v", d)
+	}
+}
+
+// requireDocumentUntouched fails unless the whole document reference
+// and the input hash are what they were: a deferral may change the
+// summary's lookup state and nothing about the published document.
+func requireDocumentUntouched(t *testing.T, before, now *aibomv1beta1.AIBOM) {
+	t.Helper()
+	if !reflect.DeepEqual(now.Status.BOMDocument, before.Status.BOMDocument) {
+		t.Fatalf("the published document reference changed:\n before %+v\n now    %+v", before.Status.BOMDocument, now.Status.BOMDocument)
+	}
+	if now.Status.InputHash != before.Status.InputHash {
+		t.Fatalf("the input hash changed: %s, was %s", now.Status.InputHash, before.Status.InputHash)
+	}
+}
+
 // requireNoEmission checks, over a few seconds, that nothing more is
 // emitted for name and the stored input hash does not change.
 func requireNoEmission(t *testing.T, env *envTestEnv, ds *docSink, key types.NamespacedName, name string, n int, why string) {
@@ -754,15 +780,28 @@ func TestIntegration_InferencePool_PersistentPermissionDenied(t *testing.T) {
 	requireManagerRunning(t, env)
 }
 
-// The restart limitation, pinned: with the in-memory record lost (as on
-// a controller restart), an external document's published membership
-// is unknown while the view is unavailable. The update is deferred: the
-// published document stays as it is and nothing is dropped. Once the
-// view is readable the update goes through against the current view.
+// The restart limitation, pinned: after a controller restart the
+// in-memory record is gone, so an external document's published
+// membership is unknown while the view is unavailable. The update is
+// deferred: the published document stays as it is and nothing is
+// dropped. Once the view is readable the update goes through against
+// the current view.
+//
+// The restart is a real one (the manager stops and a new one starts
+// against the same API server). Clearing the record of a running
+// manager does not model it: a reconcile in flight can read the facts
+// before the clear and write them back after it.
 func TestIntegration_InferencePool_UnknownAfterRestartDefersThenRecovers(t *testing.T) {
 	fault := &poolFault{}
-	env := startEnvTestWith(t, envTestOptions{pools: faultyPools(fault)})
-	ds := externalDocuments(env)
+	ds := &docSink{}
+	opts := envTestOptions{
+		pools: faultyPools(fault),
+		snapshot: func(s *config.Snapshot) {
+			s.ExternalSinks = []sink.Sink{ds}
+			s.InlineThreshold = 1
+		},
+	}
+	env := startEnvTestWith(t, opts)
 	ctx := context.Background()
 	c := env.k8sClient
 	ns := "pool-restart"
@@ -772,34 +811,46 @@ func TestIntegration_InferencePool_UnknownAfterRestartDefersThenRecovers(t *test
 	mustCreate(t, c, ctx, poolDeployment(ns, "vllm", serving, nil, "vllm/vllm-openai:v0.6.3"))
 	key := types.NamespacedName{Name: AIBOMNameForWorkload("apps", "Deployment", "vllm"), Namespace: ns}
 	n := waitEmitted(t, ds, "vllm", []pm{{Pool: ns + "/p"}})
+	waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupKnown)
+	// The baseline is taken once the status names the delivered document.
+	requireNoEmission(t, env, ds, key, "vllm", n, "steady state")
 	published, err := getAIBOM(c, ctx, key)
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireExternalDocument(t, published)
 
-	// View unavailable, then the record is lost.
+	// The controller stops. While it is down the view becomes
+	// unreadable, the workload changes, and a second pool starts to
+	// select it, so recovery must recompute membership: reusing the
+	// old facts would not match.
+	env.stopManager()
 	fault.set(true)
-	fault.breakWatches()
-	waitViewState(t, env, PoolViewUnsynced)
-	env.pools.published.Lock()
-	env.pools.published.m = nil
-	env.pools.published.Unlock()
-
-	// A workload change cannot be published without knowing the facts:
-	// deferred, nothing emitted, the published document untouched.
 	setDeploymentImage(t, c, ctx, ns, "vllm", "vllm/vllm-openai:v0.7.0", nil)
+	createPool(t, c, ctx, ns, "q", serving, "")
+	restartManager(t, env, opts)
+
+	// The new process has no record of the published facts and cannot
+	// read the view: the change is deferred, nothing is emitted, and the
+	// published document is untouched. The summary says so.
+	waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupUnavailable)
+	if st := env.pools.State(); st == PoolViewUsable || st == PoolViewRemoved {
+		t.Fatalf("view after the restart: %s", st)
+	}
 	requireNoEmission(t, env, ds, key, "vllm", n, "unknown membership after restart")
 	now, err := getAIBOM(c, ctx, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if documentSHA(now) != documentSHA(published) || now.Status.InputHash != published.Status.InputHash {
-		t.Fatal("the published document must stay as it is while its membership is unknown")
-	}
+	requireDocumentUntouched(t, published, now)
 
-	// Readable again: the deferred change goes through, with membership
-	// from the current view.
+	// Readable again: the deferred change goes through once, with
+	// membership from the current view, and nothing follows it.
 	fault.set(false)
-	waitEmitted(t, ds, "vllm", []pm{{Pool: ns + "/p"}}, "v0.7.0")
+	if got := waitEmitted(t, ds, "vllm", []pm{{Pool: ns + "/p"}, {Pool: ns + "/q"}}, "v0.7.0"); got != n+1 {
+		t.Fatalf("emissions after recovery: %d, want %d", got, n+1)
+	}
+	waitSummaryPools(t, c, ctx, key, []string{"p", "q"}, aibomv1beta1.InferencePoolLookupKnown)
+	requireNoEmission(t, env, ds, key, "vllm", n+1, "after recovery")
 	requireManagerRunning(t, env)
 }

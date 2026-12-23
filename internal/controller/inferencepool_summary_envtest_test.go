@@ -282,8 +282,15 @@ func TestIntegration_InferencePoolSummary_ColdStartWithoutCRD(t *testing.T) {
 // a workload change goes through instead of being deferred.
 func TestIntegration_InferencePoolSummary_RestartWithoutPoolsIsNotDeferred(t *testing.T) {
 	fault := &poolFault{}
-	env := startEnvTestWith(t, envTestOptions{pools: faultyPools(fault)})
-	ds := externalDocuments(env)
+	ds := &docSink{}
+	opts := envTestOptions{
+		pools: faultyPools(fault),
+		snapshot: func(s *config.Snapshot) {
+			s.ExternalSinks = []sink.Sink{ds}
+			s.InlineThreshold = 1
+		},
+	}
+	env := startEnvTestWith(t, opts)
 	ctx := context.Background()
 	c := env.k8sClient
 	ns := "pool-summary-restart"
@@ -292,16 +299,16 @@ func TestIntegration_InferencePoolSummary_RestartWithoutPoolsIsNotDeferred(t *te
 	mustCreate(t, c, ctx, poolDeployment(ns, "vllm", map[string]string{"llm-d.ai/inferenceServing": "true"}, nil, "vllm/vllm-openai:v0.6.3"))
 	key := types.NamespacedName{Name: AIBOMNameForWorkload("apps", "Deployment", "vllm"), Namespace: ns}
 	waitEmitted(t, ds, "vllm", nil)
-	waitSummaryPools(t, c, ctx, key, nil, aibomv1beta1.InferencePoolLookupKnown)
+	requireExternalDocument(t, waitSummaryPools(t, c, ctx, key, nil, aibomv1beta1.InferencePoolLookupKnown))
 
+	// A real restart with the view down and the workload changed while
+	// the controller was stopped. Clearing the record of a running
+	// manager would let a reconcile in flight write it back.
+	env.stopManager()
 	fault.set(true)
-	fault.breakWatches()
-	waitViewState(t, env, PoolViewUnsynced)
-	env.pools.published.Lock()
-	env.pools.published.m = nil
-	env.pools.published.Unlock()
-
 	setDeploymentImage(t, c, ctx, ns, "vllm", "vllm/vllm-openai:v0.7.0", nil)
+	restartManager(t, env, opts)
+
 	waitEmitted(t, ds, "vllm", nil, "v0.7.0")
 	waitSummaryPools(t, c, ctx, key, nil, aibomv1beta1.InferencePoolLookupUnavailable)
 	requireManagerRunning(t, env)
@@ -312,8 +319,15 @@ func TestIntegration_InferencePoolSummary_RestartWithoutPoolsIsNotDeferred(t *te
 // longer be confirmed, without emitting anything.
 func TestIntegration_InferencePoolSummary_DeferredUpdateMarksUnavailable(t *testing.T) {
 	fault := &poolFault{}
-	env := startEnvTestWith(t, envTestOptions{pools: faultyPools(fault)})
-	ds := externalDocuments(env)
+	ds := &docSink{}
+	opts := envTestOptions{
+		pools: faultyPools(fault),
+		snapshot: func(s *config.Snapshot) {
+			s.ExternalSinks = []sink.Sink{ds}
+			s.InlineThreshold = 1
+		},
+	}
+	env := startEnvTestWith(t, opts)
 	ctx := context.Background()
 	c := env.k8sClient
 	ns := "pool-summary-defer"
@@ -324,22 +338,26 @@ func TestIntegration_InferencePoolSummary_DeferredUpdateMarksUnavailable(t *test
 	key := types.NamespacedName{Name: AIBOMNameForWorkload("apps", "Deployment", "vllm"), Namespace: ns}
 	n := waitEmitted(t, ds, "vllm", []pm{{Pool: ns + "/p", EndpointPicker: "p-epp"}})
 	waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupKnown)
-
 	// Restart while the view is down: the summary names the pool but not
 	// its Endpoint Picker, so the document cannot be rebuilt; deferred.
+	requireNoEmission(t, env, ds, key, "vllm", n, "steady state")
+	published, err := getAIBOM(c, ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireExternalDocument(t, published)
+	env.stopManager()
 	fault.set(true)
-	fault.breakWatches()
-	waitViewState(t, env, PoolViewUnsynced)
-	env.pools.published.Lock()
-	env.pools.published.m = nil
-	env.pools.published.Unlock()
 	setDeploymentImage(t, c, ctx, ns, "vllm", "vllm/vllm-openai:v0.7.0", nil)
-	waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupUnavailable)
+	restartManager(t, env, opts)
+	deferred := waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupUnavailable)
+	requireDocumentUntouched(t, published, deferred)
 	requireNoEmission(t, env, ds, key, "vllm", n, "deferred update")
 
 	fault.set(false)
 	waitEmitted(t, ds, "vllm", []pm{{Pool: ns + "/p", EndpointPicker: "p-epp"}}, "v0.7.0")
 	waitSummaryPools(t, c, ctx, key, []string{"p"}, aibomv1beta1.InferencePoolLookupKnown)
+	requireNoEmission(t, env, ds, key, "vllm", n+1, "after recovery")
 	requireManagerRunning(t, env)
 }
 
