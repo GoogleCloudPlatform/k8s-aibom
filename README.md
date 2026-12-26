@@ -441,6 +441,8 @@ Releases ship on a monthly train ([VERSIONING.md](VERSIONING.md)); delivered wor
 
 Full detail in [docs/roadmap.md](docs/roadmap.md).
 
+**Staying informed.** To hear about releases and security fixes, use **Watch → Custom → Releases** and **Security alerts** on this repository. The project collects no usage data: if you run it, the [adopter form](https://github.com/GoogleCloudPlatform/k8s-aibom/issues/new?template=adopter.yml) takes a minute and is the only way we learn who depends on a release.
+
 ## Relationship to other projects
 
 k8s-aibom complements, rather than replaces, the broader AI supply-chain transparency ecosystem.
