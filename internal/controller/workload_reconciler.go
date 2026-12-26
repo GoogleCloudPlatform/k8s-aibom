@@ -439,7 +439,7 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// Emitting again would duplicate the document in every sink and
 		// writing status from this stale copy would only conflict. Wait
 		// for the cache; the next reconcile takes the fast path above.
-		if r.emittedBefore(aibomKey, inputHash) {
+		if r.emittedBefore(aibomKey, existing.UID, inputHash) {
 			logger.V(1).Info("AIBOM status not yet caught up with the last emission, deferring briefly",
 				"workload_namespace", req.Workload.Namespace,
 				"workload_name", req.Workload.Name,
@@ -466,7 +466,11 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// InputHash. Note: If customer-authored AIBOM CRs are ever supported
 		// (e.g., via a future admission webhook), the webhook must initialize
 		// Status.LastReconciled to a non-nil sentinel value so they are not
-		// misidentified as a bootstrap race and deferred indefinitely.
+		// misidentified as a bootstrap race.
+		// The deferral ends bootstrapRaceWindow after the AIBOM was
+		// created. A status write that has not landed by then failed, or
+		// the process that owed it is gone, and only this reconcile can
+		// redo it.
 		// The deferral MUST carry its own requeue: the Owns-watch is
 		// predicated on GenerationChangedPredicate, so the Status
 		// Update event this branch previously waited for is filtered
@@ -480,7 +484,8 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// hash above already handles successful writes awaiting cache sync.
 		// See TestIntegration_KubeAIReconcileFailuresAndRestart, subtest
 		// "replacement retries after owner update".
-		if existing.Status.LastReconciled == nil && req.Workload.Kind != scraper.KubeAIModelKind {
+		if existing.Status.LastReconciled == nil && req.Workload.Kind != scraper.KubeAIModelKind &&
+			time.Since(existing.CreationTimestamp.Time) < bootstrapRaceWindow {
 			logger.V(1).Info("AIBOM Status not yet populated by prior reconcile, deferring briefly",
 				"workload_namespace", req.Workload.Namespace,
 				"workload_name", req.Workload.Name,
@@ -558,6 +563,11 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		return ctrl.Result{}, fmt.Errorf("create-or-update AIBOM: %w", err)
 	}
 	logger.V(1).Info("CreateOrUpdate result", "op", op, "workload_namespace", req.Workload.Namespace, "workload_kind", req.Workload.Kind.Kind, "workload_name", req.Workload.Name)
+	// The sinks have this document now, whatever becomes of the status
+	// write below. Remember its routing facts for this AIBOM object, so a
+	// retry while the pool view is unavailable carries the same facts
+	// (see inferencePoolFacts).
+	r.emittedStore().built(aibomKey, aibom.UID, pools)
 
 	// Persist status separately (status subresource).
 	aibom.Status = status
@@ -577,9 +587,9 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// A truncated document was delivered nowhere: a later reconcile
 		// under a configuration that can deliver it must not be taken
 		// for a stale cache (see truncatedDocumentDeliverable).
-		r.emittedStore().forget(aibomKey)
+		r.emittedStore().unconfirm(aibomKey)
 	} else {
-		r.emittedStore().record(aibomKey, inputHash)
+		r.emittedStore().record(aibomKey, aibom.UID, inputHash)
 	}
 	if sinkFailed {
 		// Deterministic self-heal: without this, a re-emit would wait
@@ -612,39 +622,108 @@ func truncatedDocumentDeliverable(ref *aibomv1beta1.BOMDocumentRef, snap *config
 }
 
 // emittedBefore reports whether this process already emitted a document
-// with this input hash for the AIBOM and recorded it (see emitted). It
-// covers the window between a status write and the informer cache
-// catching up to it: the reconcile defers briefly instead of emitting
-// the same document a second time or writing status from a stale copy.
-func (r *WorkloadReconciler) emittedBefore(key types.NamespacedName, inputHash string) bool {
+// with this input hash for this AIBOM object and recorded it (see
+// emitted). It covers the window between a status write and the informer
+// cache catching up to it: the reconcile defers briefly instead of
+// emitting the same document a second time or writing status from a
+// stale copy. The record is bound to the object's UID: an AIBOM deleted
+// and created again under the same name is another object, and the old
+// record must not hold back its first status.
+func (r *WorkloadReconciler) emittedBefore(key types.NamespacedName, uid types.UID, inputHash string) bool {
 	if inputHash == "" {
 		return false
 	}
-	return r.emittedStore().is(key, inputHash)
+	return r.emittedStore().is(key, uid, inputHash)
 }
 
-// emittedHashes is the per-process record behind emittedBefore.
+// emission is what this process knows about the documents it produced
+// for one AIBOM object.
+type emission struct {
+	// uid is the AIBOM object the record is about.
+	uid types.UID
+	// hash is the input hash of the last document whose status write
+	// succeeded with every sink delivered; empty when there is none.
+	hash string
+	// pools are the routing facts of the last document this process
+	// built for the object and handed to the sinks, whether or not its
+	// status write succeeded. built is false until there is one.
+	pools []scraper.InferencePoolMembership
+	built bool
+}
+
+// emittedHashes is the per-process record behind emittedBefore and
+// lastPools. It is lost on restart by design.
 type emittedHashes struct {
 	mu sync.Mutex
-	m  map[types.NamespacedName]string
+	m  map[types.NamespacedName]emission
 }
 
-func (e *emittedHashes) record(key types.NamespacedName, hash string) {
+// entry returns the record for key if it is about uid, and a fresh one
+// for uid otherwise. The caller holds the lock.
+func (e *emittedHashes) entry(key types.NamespacedName, uid types.UID) emission {
+	if cur, ok := e.m[key]; ok && cur.uid == uid {
+		return cur
+	}
+	return emission{uid: uid}
+}
+
+// record notes that the document with this input hash was written to
+// the status of the AIBOM object uid, with every sink delivered.
+func (e *emittedHashes) record(key types.NamespacedName, uid types.UID, hash string) {
 	e.mu.Lock()
-	e.m[key] = hash
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	cur := e.entry(key, uid)
+	cur.hash = hash
+	e.m[key] = cur
 }
 
+// built notes the routing facts of a document handed to the sinks for
+// the AIBOM object uid, before its status write is attempted.
+func (e *emittedHashes) built(key types.NamespacedName, uid types.UID, pools []scraper.InferencePoolMembership) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur := e.entry(key, uid)
+	cur.pools = append([]scraper.InferencePoolMembership(nil), pools...)
+	cur.built = true
+	e.m[key] = cur
+}
+
+// unconfirm drops the input hash and keeps the routing facts: the
+// document must be emitted again (a sink failed, or it was truncated),
+// and what it said about pools is still what was last produced.
+func (e *emittedHashes) unconfirm(key types.NamespacedName) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if cur, ok := e.m[key]; ok {
+		cur.hash = ""
+		e.m[key] = cur
+	}
+}
+
+// forget drops everything recorded for a deleted AIBOM.
 func (e *emittedHashes) forget(key types.NamespacedName) {
 	e.mu.Lock()
 	delete(e.m, key)
 	e.mu.Unlock()
 }
 
-func (e *emittedHashes) is(key types.NamespacedName, hash string) bool {
+func (e *emittedHashes) is(key types.NamespacedName, uid types.UID, hash string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.m[key] == hash
+	cur, ok := e.m[key]
+	return ok && cur.uid == uid && cur.hash == hash
+}
+
+// lastPools returns the routing facts of the last document this process
+// built for the AIBOM object uid, if it built one.
+func (e *emittedHashes) lastPools(key types.NamespacedName, uid types.UID) ([]scraper.InferencePoolMembership, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur, ok := e.m[key]
+	if !ok || cur.uid != uid || !cur.built {
+		return nil, false
+	}
+	return append([]scraper.InferencePoolMembership(nil), cur.pools...), true
 }
 
 // emittedInitMu guards the lazy creation of WorkloadReconciler.emitted.
@@ -654,7 +733,7 @@ func (r *WorkloadReconciler) emittedStore() *emittedHashes {
 	emittedInitMu.Lock()
 	defer emittedInitMu.Unlock()
 	if r.emitted == nil {
-		r.emitted = &emittedHashes{m: map[types.NamespacedName]string{}}
+		r.emitted = &emittedHashes{m: map[types.NamespacedName]emission{}}
 	}
 	return r.emitted
 }

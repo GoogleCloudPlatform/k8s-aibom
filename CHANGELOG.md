@@ -164,6 +164,21 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- **An AIBOM whose first status write failed gets its status.** A
+  reconcile that finds an AIBOM without status waits, taking the status
+  write to be in flight. If that write had failed, or the controller
+  stopped between the create and the write, every later reconcile waited
+  again and the status stayed empty. The wait now ends one minute after
+  the AIBOM was created. An AIBOM deleted and created again under the
+  same name is no longer held back by the record of the earlier object:
+  that record is bound to the object's UID. For an inference workload,
+  a retry while the InferencePool view is unavailable carries the pool
+  facts of the document the sinks already received, so a second
+  delivery never drops them. A controller with no such record (it
+  restarted in between) writes the status without pool facts when no
+  InferencePool CRD is served, and waits when the pool watch is only
+  failing. Replaces #487.
+
 - **AIBOMs can be created on clusters that enforce owner-reference
   permissions (OpenShift).** Every reconciler wrote the AIBOM's owner
   reference with `blockOwnerDeletion: true`, the library default. Where

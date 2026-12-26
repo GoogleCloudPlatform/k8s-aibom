@@ -737,6 +737,12 @@ func documentSHA(a *aibomv1beta1.AIBOM) string {
 // update is deferred rather than risk removing published facts; it
 // proceeds once the view is readable again.
 //
+// An AIBOM whose status holds no document is a separate case: the facts
+// are those of the last document this process built for that object, if
+// it built one. Otherwise the status is written without pool facts when
+// no pool watch runs at all, and the update waits when the watch is
+// only failing.
+//
 // lookup is the summary's InferencePoolLookup state for these facts
 // (Part 2b): "known" when they were established from a usable view or a
 // confirmed CRD removal, "unavailable" when they are kept from the
@@ -755,6 +761,24 @@ func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, in
 	const unavailable = aibomv1beta1.InferencePoolLookupUnavailable
 	if existing == nil {
 		return nil, unavailable, false, nil
+	}
+	if !documentInStatus(existing) {
+		// No document in the status: its first write failed or never
+		// ran, or this is a cached copy from before the write. That
+		// says nothing about what the sinks received. What this process
+		// last built for this object does.
+		if prev, ok := r.emittedStore().lastPools(client.ObjectKeyFromObject(existing), existing.UID); ok {
+			return prev, unavailable, false, nil
+		}
+		// No record: another process created the AIBOM, or this one
+		// restarted. With no pool watch at all (no InferencePool CRD
+		// served) there are no pool facts a document could lose, so the
+		// status is written. A watch that is failing or not yet synced
+		// is not absence: wait for it.
+		if st == PoolViewInactive {
+			return nil, unavailable, false, nil
+		}
+		return nil, unavailable, true, nil
 	}
 	if prev, ok := publishedInferencePools(existing); ok {
 		return prev, unavailable, false, nil
@@ -780,6 +804,12 @@ func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, in
 		return nil, unavailable, false, nil
 	}
 	return nil, unavailable, true, nil
+}
+
+// documentInStatus reports whether a document was ever recorded in the
+// AIBOM's status. A status with only conditions, or none, has not.
+func documentInStatus(a *aibomv1beta1.AIBOM) bool {
+	return a.Status.BOMDocument != nil || a.Status.BOMHash != "" || a.Status.InputHash != ""
 }
 
 // publishedInferencePools reads the routing facts of the AIBOM's

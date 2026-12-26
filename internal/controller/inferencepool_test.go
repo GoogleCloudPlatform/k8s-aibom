@@ -282,7 +282,12 @@ func TestInferencePoolFacts_Decision(t *testing.T) {
 	}
 	published := []scraper.InferencePoolMembership{{Pool: "ns/old"}}
 	inline := aibomWithDoc(t, published)
-	external := &aibomv1beta1.AIBOM{}
+	// A document that is not inline and that this process never recorded.
+	external := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{
+		BOMDocument: &aibomv1beta1.BOMDocumentRef{SHA256: "sha-external"}}}
+	// An AIBOM whose status holds no document: its first write failed, or
+	// never ran.
+	noDocument := &aibomv1beta1.AIBOM{}
 	noPoolHash, _ := scraper.HashBOMInputs(inputs())
 	externalNoPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: noPoolHash}}
 	// Part 2b: a summary with a lookup state lists the document's pools.
@@ -291,7 +296,8 @@ func TestInferencePoolFacts_Decision(t *testing.T) {
 	summaryNoPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: "stale",
 		Summary: &aibomv1beta1.AIBOMSummary{InferencePoolLookup: aibomv1beta1.InferencePoolLookupKnown}}}
 	summaryUnavailableNoPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{
-		Summary: &aibomv1beta1.AIBOMSummary{InferencePoolLookup: aibomv1beta1.InferencePoolLookupUnavailable}}}
+		BOMDocument: &aibomv1beta1.BOMDocumentRef{SHA256: "sha-external"},
+		Summary:     &aibomv1beta1.AIBOMSummary{InferencePoolLookup: aibomv1beta1.InferencePoolLookupUnavailable}}}
 	summaryWithPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: "stale",
 		Summary: &aibomv1beta1.AIBOMSummary{InferencePools: []string{"old"}, InferencePoolLookup: aibomv1beta1.InferencePoolLookupKnown}}}
 	preFeatureSummary := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: "stale",
@@ -330,6 +336,11 @@ func TestInferencePoolFacts_Decision(t *testing.T) {
 		// restart): never dropped, the update waits for the view.
 		{"unsynced, unknowable: defer", unsynced, scraper.CategoryInference, external, nil, true, unavail},
 		{"inactive, unknowable: defer", inactive, scraper.CategoryInference, external, nil, true, unavail},
+		// No document in the status and nothing this process built for
+		// the object. A failing watch may still hold facts a sink already
+		// received: wait. No watch at all means no pools to lose: write.
+		{"unsynced, no document, no record: defer", unsynced, scraper.CategoryInference, noDocument, nil, true, unavail},
+		{"inactive, no document, no record: none", inactive, scraper.CategoryInference, noDocument, nil, false, unavail},
 		// The summary names the pools but not their Endpoint Pickers, so
 		// it cannot rebuild the facts: still deferred.
 		{"summary with pools cannot rebuild facts: defer", inactive, scraper.CategoryInference, summaryWithPools, nil, true, unavail},
