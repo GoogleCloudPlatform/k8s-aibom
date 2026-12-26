@@ -9,9 +9,14 @@ the tag step with a new version.
 ## Before tagging
 
 1. `main` is green: all required checks passing on the release commit.
-2. `CHANGELOG.md`: move `[Unreleased]` into a new version section with
-   today's date; entries reviewed for accuracy, migration notes included
-   for any behavior change.
+2. `CHANGELOG.md`: run `make changelog-release VERSION=x.y.z` to assemble
+   `changelog.d/` fragments (and any existing `[Unreleased]` entries) into a
+   new version section with today's date; review entries for accuracy and
+   migration notes. CI requires every unreleased entry to arrive in the new
+   section unchanged, so reword an entry in its fragment in an earlier pull
+   request. Text may be added to the new section, such as a summary or
+   migration note. If removing fragments fails partway, fix the cause and
+   rerun the same command to finish.
 3. Version consistency: chart `version`/`appVersion` are derived at
    package time and the binary version at build time from the tag — no
    hand-edited version strings anywhere in the diff.
@@ -130,7 +135,10 @@ commit:
    `release-1.7`): forward-port its CHANGELOG section to `main` the same
    day. `hack/verify-changelog-released.sh` compares `main` with the
    latest release tag, so until `main` carries the new section the check
-   fails on `main` and on every open pull request (#467).
+   fails on `main` and on every open pull request (#467). Copy the section
+   exactly as tagged, and delete the fragments and `[Unreleased]` entries it
+   shipped; `make verify-changelog` rejects anything added under
+   `[Unreleased]`.
 
 ## Plugin distribution (after publishing)
 

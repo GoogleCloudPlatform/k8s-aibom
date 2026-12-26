@@ -101,8 +101,8 @@ Record each absorbed child in the document using the existing roll-up
 metadata. After publication, enqueue the absorbed children and recheck
 ownership before deletion. If discovery or publication fails, retain
 the child reports and retry. Both report types can be briefly visible
-during the upgrade. Record the change under `Changed` in [CHANGELOG.md]
-in the implementation PR.
+during the upgrade. Record the change in a `Changed` fragment under
+`changelog.d/` in the implementation PR.
 
 ### InferencePool membership
 
@@ -227,7 +227,6 @@ permissions.
 [#459]: https://github.com/GoogleCloudPlatform/k8s-aibom/pull/459
 [GOVERNANCE.md]: ../../GOVERNANCE.md#decision-making
 [VERSIONING.md]: ../../VERSIONING.md#release-cadence
-[CHANGELOG.md]: ../../CHANGELOG.md
 [Design 004]: 004-watch-isolation.md
 [Design 005]: 005-ownership-rollup.md
 [Design 006]: 006-workload-kind-allowlist.md
