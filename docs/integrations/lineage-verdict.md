@@ -5,6 +5,10 @@ Status: a mapping exercise, not a feature. It was written for
 against the assessment record pack in that repository's pull request 100
 at commit
 [`abfd474`](https://github.com/RedHatResearch/aibom-security/tree/abfd474f5a7c7b6f5dd64c25f5f4351e33c7ef14/docs/records).
+The lineage contract was read again at
+[`7f8c158`](https://github.com/RedHatResearch/aibom-security/blob/7f8c158fff3aae2ecc26aa48e55209d4965c83f4/docs/records/contracts/lineage.md)
+(2026-12-25), which adds the attested route described below; the lineage
+fixtures the samples are built from are unchanged between the two.
 Nothing here is implemented in k8s-aibom. The `k8s-aibom:lineage:*`
 property names are proposals for discussion and are not in the
 [property taxonomy](../cyclonedx-property-taxonomy.md).
@@ -34,7 +38,9 @@ own confidence. Applied here:
    record's contract says how that is established.** The lineage
    contract binds on the file manifest: a consumer must show that the
    deployed model's `rep:manifest` digest equals the decision's tested
-   one (contract §5.5). A name, a tag or a repository is not enough, and
+   one (contract §5.5), either by computing it from the bytes or, since
+   `7f8c158`, as an attested assertion. A name, a tag or a repository is
+   not enough, and
    a model-signing root digest is a different construction that must
    not be compared with a manifest digest (specification §4.2).
 3. **The record's issuer is checked like a model signer.** The record's
@@ -63,13 +69,37 @@ each:
 | `manifest` | the running model's `rep:manifest` digest, equal to the record's tested one | bound |
 
 The `manifest` situation needs something k8s-aibom does not do: obtain
-the file manifest of the running model. One route that needs no access
-to the weights is proposed here and marked as such in the samples
+the file manifest of the running model. One route needs no access to
+the weights, and the samples mark it
 (`k8s-aibom:lineage:deployed:manifest:source = signed-file-list`): a
 model-signing signature lists every file with its digest, so a verifier
 that has checked the signature can recompute the `rep:manifest`
-construction from that list. Whether that is an acceptable deployed
-digest under the contract is the first open question below.
+construction from that list.
+
+The contract now permits this route (§5.5, and core §9.5), as an
+attested assertion and not an observation. All of the following must
+hold, and any failure is `unbound`, never a binding to another artifact:
+
+- The model-signing bundle's signature verifies, and the operator's
+  trust policy accepts that signer as entitled to assert which files are
+  deployed.
+- The signed root digest equals the root digest the workload declares.
+  A root is compared only with a root, never with a manifest digest.
+- The consumer recomputes the root from the per-file entries itself.
+  Model-signing verifiers are not required to.
+- The signature used `serialization.method = "files"` with a SHA-256
+  digest of each file's exact bytes. Shard entries, other hash
+  algorithms and symlink entries cannot rebuild the manifest.
+- The signed file list and the assessor's manifest cover the same files.
+  The manifest construction takes every regular file under the artifact
+  root. Model signing leaves out its own signature file and, by default,
+  `.git`, `.gitignore`, `.gitattributes`, `.github` and anything in
+  `ignore_paths`. A repository snapshot that contains a `.gitattributes`
+  file, signed with default settings, therefore does not reproduce the
+  assessor's manifest.
+
+A consumer that holds no bytes and accepts no attestation can only carry
+a decisive lineage record as `unbound`.
 
 ## Where each field goes
 
@@ -175,38 +205,28 @@ other fact in the document.
 2. Verification of the record pair (ids, citation, coverage equality,
    outcome consistent with score and policy) and of the issuer's
    signature against an operator trust root that maps issuers to keys.
-3. The running model's `rep:manifest` digest. This is the missing
-   piece: see the first open question.
+3. The running model's `rep:manifest` digest, by the attested route
+   above: recomputing the manifest and the root from a verified
+   signature's per-file list, and reporting `unbound` when any of the
+   conditions fails.
 4. Property names agreed and registered.
 
 ## Open questions
 
-1. **Can a file manifest recomputed from a verified signature bind a
-   record?** A model-signing predicate lists each file with its digest.
-   A verifier that has checked the signature, and that the signed root
-   equals the digest the workload declares, could rebuild the
-   `rep:manifest` construction from that list without reading the
-   weights. Three things decide whether that satisfies contract §5.5:
-   whether a digest established this way counts as "the deployed
-   artifact's digest"; whether the file sets agree (the manifest
-   construction enumerates every regular file, and a signature file
-   sitting in the same directory is not in its own signed list); and
-   whether the signature used a SHA-256 digest of each file's exact
-   bytes, which model signing supports and does not require. If the answer
-   is no, a consumer that does not hold the weights cannot bind a
-   lineage record at all, and k8s-aibom could only ever carry one as
-   `unbound`.
-2. **Withdrawal.** The pack's answer is that a gate reads only the
+1. **Withdrawal.** The pack's answer is that a gate reads only the
    record set it was given, so a withdrawal issued after the document
    was written is invisible until the set is refreshed. A document is
    that kind of snapshot. A controller would have to re-read the record
    on a schedule and say when it last did.
-3. **`pedigree.ancestors`.** This mapping never writes it. If a bound,
+2. **`pedigree.ancestors`.** This mapping never writes it. If a bound,
    trusted, satisfied record should ever populate it, who asserts it:
    the verifier in its own BOM, or a consumer?
 
 Settled since the first version: the tested manifest digest is not the
-model-signing root digest (they must not be compared); multi-candidate
+model-signing root digest (they must not be compared); a file manifest
+recomputed from a verified signature's per-file list may bind a record,
+as an attested assertion and under the conditions listed above (the
+question this page asked, answered in the contract at `7f8c158`); multi-candidate
 decisions are outside version 1 of the contract, so one decision per
 candidate pair is the expected shape; reason codes are open and are
 carried verbatim, which costs this consumer nothing.
