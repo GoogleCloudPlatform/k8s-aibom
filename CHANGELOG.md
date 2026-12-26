@@ -117,6 +117,15 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Added
 
+- **KServe InferenceService: models named in the predictor's args or
+  env.** `spec.predictor.model.args` and `.env` now go through the same
+  allowlists as a Deployment's container, and `--model_id`, the flag
+  KServe's HuggingFace server uses, is on the arg allowlist. An
+  InferenceService that names its model as `--model_id=org/model`
+  without a `storageUri` was inventoried with a runtime and no model.
+  The flag is also read on plain Deployments of
+  `kserve/huggingfaceserver`.
+
 - **MLServer runtime pattern** (#482). `seldonio/mlserver` (release,
   `-slim`, per-runtime, rc and digest forms) and its certified copy at
   `quay.io/redhat-isv-containers/63566bb9822ce8cef9ba27fc` attribute as

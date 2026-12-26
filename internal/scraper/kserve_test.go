@@ -18,7 +18,9 @@ package scraper
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -350,6 +352,106 @@ func findComponent(t *testing.T, cs []Component, pred func(Component) bool) Comp
 	}
 	t.Fatalf("no matching component in:\n%s", dumpComponents(cs))
 	return Component{}
+}
+
+// KServe's HuggingFace runtime takes the model as --model_id in the
+// predictor's args, with no storageUri (the form its README documents).
+func TestKServeInferenceServiceScraper_ModelArgsAndEnv(t *testing.T) {
+	const base = "spec.predictor.model"
+	type model struct {
+		name, locator string
+		confidence    Confidence
+	}
+	cases := []struct {
+		name       string
+		storageURI string
+		args, env  []interface{}
+		want       []model
+		wantErr    string
+	}{
+		{
+			name: "joined flag, serving name ignored",
+			args: []interface{}{"--model_name=bert", "--model_id=google-bert/bert-base-uncased"},
+			want: []model{{"google-bert/bert-base-uncased", base + ".args[1](--model_id=)", ConfidenceDeclared}},
+		},
+		{
+			name: "positional flag",
+			args: []interface{}{"--model_id", "org/model"},
+			want: []model{{"org/model", base + ".args[0 1](--model_id)", ConfidenceDeclared}},
+		},
+		{
+			name: "reference expanded from env",
+			args: []interface{}{"--model_id=$(ID)"},
+			env:  []interface{}{map[string]interface{}{"name": "ID", "value": "org/model"}},
+			want: []model{{"org/model", base + ".args[0](--model_id=)", ConfidenceDeclared}},
+		},
+		{
+			name: "reference the spec does not state",
+			args: []interface{}{"--model_id=$(ID)"},
+		},
+		{
+			name: "allowlisted env var",
+			env:  []interface{}{map[string]interface{}{"name": "HF_MODEL_ID", "value": "org/model"}},
+			want: []model{{"org/model", base + ".env[0](HF_MODEL_ID)", ConfidenceInferred}},
+		},
+		{
+			name:       "storageUri kept next to the arg",
+			storageURI: "hf://org/base",
+			args:       []interface{}{"--model_id=org/model"},
+			want: []model{
+				{"hf://org/base", base + ".storageUri", ConfidenceDeclared},
+				{"org/model", base + ".args[0](--model_id=)", ConfidenceDeclared},
+			},
+		},
+		{
+			name: "no model flag",
+			args: []interface{}{"--model_name=bert", "--dtype=float16"},
+		},
+		{
+			name:    "malformed arg keeps the indices of the others",
+			args:    []interface{}{int64(7), "--model_id=org/model"},
+			want:    []model{{"org/model", base + ".args[1](--model_id=)", ConfidenceDeclared}},
+			wantErr: base + ".args[0]: not a string (int64); skipped",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := minimalKServeISVC("ns", "isvc")
+			_ = unstructured.SetNestedField(u.Object, "huggingface", "spec", "predictor", "model", "modelFormat", "name")
+			if tc.storageURI != "" {
+				_ = unstructured.SetNestedField(u.Object, tc.storageURI, "spec", "predictor", "model", "storageUri")
+			}
+			if tc.args != nil {
+				_ = unstructured.SetNestedSlice(u.Object, tc.args, "spec", "predictor", "model", "args")
+			}
+			if tc.env != nil {
+				_ = unstructured.SetNestedSlice(u.Object, tc.env, "spec", "predictor", "model", "env")
+			}
+			got, err := newKServeScraper().Scrape(context.Background(), Workload{
+				Kind:   WorkloadKind{Group: "serving.kserve.io", Version: "v1beta1", Kind: "InferenceService"},
+				Object: u,
+			}, DefaultV1Config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var models []model
+			for _, c := range got.Components {
+				if c.Type == ComponentMLModel {
+					models = append(models, model{c.Name, c.Evidence.Locator, c.Confidence})
+				}
+			}
+			if !slices.Equal(models, tc.want) {
+				t.Errorf("models = %+v, want %+v", models, tc.want)
+			}
+			gotErr := ""
+			if len(got.Errors) > 0 {
+				gotErr = errors.Join(got.Errors...).Error()
+			}
+			if gotErr != tc.wantErr {
+				t.Errorf("errors = %q, want %q", gotErr, tc.wantErr)
+			}
+		})
+	}
 }
 
 // A spec.predictor field of the wrong type is recorded rather than read
