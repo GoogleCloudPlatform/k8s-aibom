@@ -1,8 +1,8 @@
 # Design 013: Containers observed only in owned Pods
 
-Status: Draft, 2026-12-18. Proposed for acceptance without an implementation
-schedule. Tracks [#453].
-Review window: one week from the opening of the design PR, per
+Status: Accepted in [#476] on 2026-12-25, at the close of the one-week review
+window, without an implementation schedule. Tracks [#453].
+The review window was one week from the opening of the design PR, per
 [GOVERNANCE.md] and [VERSIONING.md]. Implementation waits for a concrete
 consumer of per-workload observed-container inventory.
 
@@ -167,6 +167,7 @@ and the changelog with the user-visible opt-in behavior. Acceptance of this
 design records the proposed contract; it does not schedule code changes.
 
 [#453]: https://github.com/GoogleCloudPlatform/k8s-aibom/issues/453
+[#476]: https://github.com/GoogleCloudPlatform/k8s-aibom/pull/476
 [GOVERNANCE.md]: ../../GOVERNANCE.md
 [VERSIONING.md]: ../../VERSIONING.md
 [scraper heuristics]: ../scraper-heuristics.md
