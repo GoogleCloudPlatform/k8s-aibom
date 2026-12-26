@@ -26,15 +26,19 @@ import (
 )
 
 // semverLikeTag recognizes tags that "look like" a semantic version:
-// optional leading v, two or three numeric segments, optional pre-release
-// or metadata suffix. Used to decide whether a runtime application
-// Component's Version field should be populated from the image tag.
+// optional leading v, two to four numeric segments, optional PEP 440
+// pre-, post- or dev-release suffixes (most of these runtimes are Python
+// projects and tag images with their package version), then any number of
+// "-" separated pre-release or variant segments. Used to decide whether a
+// runtime application Component's Version field should be populated from
+// the image tag.
 //
-// Matches: v0.6.3, 0.6.3, v1.0, 24.01-py3, v0.6.3-rc1
+// Matches: v0.6.3, 0.6.3, v1.0, 24.01-py3, v0.6.3-rc1, v0.8.5.post1,
+// v0.30.0rc1, v0.9.0.1, v0.25.1-x86_64-cu129
 // Rejects: latest, nightly-20251025, main, git SHAs, empty.
 //
 // See docs/scraper-heuristics.md for rationale.
-var semverLikeTag = regexp.MustCompile(`^v?\d+\.\d+(\.\d+)?(-[\w.]+)?$`)
+var semverLikeTag = regexp.MustCompile(`^v?\d+(?:\.\d+){1,3}(?:\.?(?:a|b|rc|post|dev)\d+)*(?:-[\w.]+)*$`)
 
 // looksSemverTag reports whether the given image tag is shaped like a
 // semantic version. Empty input returns false.

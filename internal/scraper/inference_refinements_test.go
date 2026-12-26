@@ -53,6 +53,30 @@ func TestLooksSemverTag(t *testing.T) {
 		{"v0.6.3-rc1", true},
 		{"24.01-py3", true},
 		{"v1.0.0-rc.1", true},
+		// PEP 440 suffixes and four-part releases, as published by
+		// vLLM, TensorRT-LLM and OpenVINO Model Server.
+		{"v0.8.5.post1", true},
+		{"v0.30.0rc1", true},
+		{"v0.14.0a1", true},
+		{"1.3.0.dev12", true},
+		{"1.4.0rc1.dev202610180007", true},
+		{"v0.9.0.1", true},
+		{"2022.3.0.1-gpu", true},
+		// Several variant segments after the version.
+		{"v0.25.1-x86_64-cu129", true},
+		{"2.9.0-py310-gpu", true},
+		{"0.30.0-rc3-rocm", true},
+		{"v0.12.3.post2-cu12.8", true},
+		{"0.0.65issue138274", false},
+		{"0.0.76.colpali", false},
+		{"v0.14.0_amd_dev", false},
+		{"v0.8.5.post", false},
+		{"1.2.3.4.5", false},
+		{"v1.0-", false},
+		{"v1.0--gpu", false},
+		{"1", false},
+		{"20251025-py310-gpu", false},
+		{"nightly-1.0.0", false},
 		{"latest", false},
 		{"nightly-20251025", false},
 		{"main", false},
@@ -71,22 +95,26 @@ func TestLooksSemverTag(t *testing.T) {
 }
 
 func TestInferenceSpecScraper_RuntimeVersion_SemverTag(t *testing.T) {
-	s := newScraper()
-	dep := vllmDeploymentFixtureWithTag("v0.6.3")
-	w := Workload{
-		Kind:   WorkloadKind{Group: "apps", Version: "v1", Kind: "Deployment"},
-		Object: dep,
-	}
-	got, err := s.Scrape(context.Background(), w, testConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
-	app := findRuntimeApp(t, got.Components)
-	if app.Version != "v0.6.3" {
-		t.Errorf("runtime app Version = %q, want %q", app.Version, "v0.6.3")
-	}
-	if app.Confidence != ConfidenceInferred {
-		t.Errorf("runtime app Confidence = %q, want %q", app.Confidence, ConfidenceInferred)
+	for _, tag := range []string{"v0.6.3", "v0.8.5.post1", "v0.25.1-x86_64-cu129"} {
+		t.Run(tag, func(t *testing.T) {
+			s := newScraper()
+			dep := vllmDeploymentFixtureWithTag(tag)
+			w := Workload{
+				Kind:   WorkloadKind{Group: "apps", Version: "v1", Kind: "Deployment"},
+				Object: dep,
+			}
+			got, err := s.Scrape(context.Background(), w, testConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			app := findRuntimeApp(t, got.Components)
+			if app.Version != tag {
+				t.Errorf("runtime app Version = %q, want %q", app.Version, tag)
+			}
+			if app.Confidence != ConfidenceInferred {
+				t.Errorf("runtime app Confidence = %q, want %q", app.Confidence, ConfidenceInferred)
+			}
+		})
 	}
 }
 
