@@ -107,7 +107,8 @@ fact so an auditor can trace it back without cluster access.
 | `k8s-aibom:image:repository` / `k8s-aibom:image:tag` | Repository and tag when the source API splits them (NIMService). |
 | `k8s-aibom:container:name` | Container name within the pod template. |
 | `k8s-aibom:container:init` | `true` for an init container. |
-| `k8s-aibom:volume:name` / `k8s-aibom:volume:mountPath` / `k8s-aibom:volume:source` | Volume name, mount path and backing source kind for a model-storage mount. |
+| `k8s-aibom:volume:name` / `k8s-aibom:volume:mountPath` / `k8s-aibom:volume:source` | Volume name, mount path and backing source kind for a model-storage mount. Dataset mounts carry `source` too. |
+| `k8s-aibom:volume:sourceName` | Name of the storage behind a dataset mount: PVC claim, ConfigMap or Secret name, hostPath path, NFS `server:path`, CSI driver or image reference. Absent when the source has no name (an `emptyDir`) or was not recognized. |
 | `k8s-aibom:dataset:path` | Mount path of a volume a training or evaluation job reads as a dataset (a mount named `dataset` or `training-data`, or one at `/data`). |
 | `k8s-aibom:dependency:type` | `remote-api` on a model component that stands for an external model API (`openai-api`, `anthropic-api`, …), found from an API-key environment variable. |
 | `k8s-aibom:model:revision` | Model revision when the source API declares one. |
