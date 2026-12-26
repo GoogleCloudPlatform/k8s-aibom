@@ -987,7 +987,7 @@ func TestInferenceConfig_IsModelEnvVarName(t *testing.T) {
 
 func TestInferenceConfig_IsModelArgFlag(t *testing.T) {
 	cfg := DefaultV1Config()
-	for _, f := range []string{"--model", "--model-id", "--model-path", "--model-repository", "--model-name"} {
+	for _, f := range []string{"--model", "--model-id", "--model_id", "--model-path", "--model-repository", "--model-name"} {
 		if !cfg.IsModelArgFlag(f) {
 			t.Errorf("expected %q in allowlist", f)
 		}

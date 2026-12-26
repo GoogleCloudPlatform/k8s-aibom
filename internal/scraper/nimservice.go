@@ -189,49 +189,11 @@ func (s *NIMServiceScraper) Scrape(ctx context.Context, w Workload, cfg *Inferen
 	// 3. Declared claims: spec.env and spec.args through the allowlists,
 	// then workload annotations. These are the sources that win.
 	var declared []Component
-	var env []corev1.EnvVar
-	if rawEnv, found, err := unstructured.NestedSlice(u.Object, "spec", "env"); err != nil {
-		inputs.Errors = append(inputs.Errors, fmt.Errorf("spec.env: %w; skipped", err))
-	} else if found {
-		// A malformed entry is recorded and left in place as one whose
-		// value the spec does not state, so the remaining entries keep
-		// their indices in evidence locators and nothing expands from it.
-		env = make([]corev1.EnvVar, len(rawEnv))
-		for i, item := range rawEnv {
-			env[i].ValueFrom = &corev1.EnvVarSource{}
-			m, ok := item.(map[string]interface{})
-			if !ok {
-				inputs.Errors = append(inputs.Errors, fmt.Errorf("spec.env[%d]: not an object (%T); skipped", i, item))
-				continue
-			}
-			var e corev1.EnvVar
-			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(m, &e); err != nil {
-				inputs.Errors = append(inputs.Errors, fmt.Errorf("spec.env[%d]: %w; skipped", i, err))
-				continue
-			}
-			env[i] = e
-		}
-		declared = append(declared, envVarModels(env, "", "spec", cfg)...)
-	}
-	if rawArgs, found, err := unstructured.NestedSlice(u.Object, "spec", "args"); err != nil {
-		inputs.Errors = append(inputs.Errors, fmt.Errorf("spec.args: %w; skipped", err))
-	} else if found {
-		// A non-string element is recorded and left empty in place, so
-		// the remaining args keep their indices in evidence locators and
-		// an empty value is never read as a model.
-		args := make([]string, len(rawArgs))
-		for i, item := range rawArgs {
-			s, ok := item.(string)
-			if !ok {
-				inputs.Errors = append(inputs.Errors, fmt.Errorf("spec.args[%d]: not a string (%T); skipped", i, item))
-				continue
-			}
-			args[i] = s
-		}
-		// The operator passes spec.env and spec.args to the NIM
-		// container, so $(VAR_NAME) in args expands from spec.env.
-		declared = append(declared, argModels(args, env, "", "spec", cfg)...)
-	}
+	// The operator passes spec.env and spec.args to the NIM container, so
+	// $(VAR_NAME) in args expands from spec.env.
+	env := crEnv(u, inputs, "spec", "env")
+	declared = append(declared, envVarModels(env, "", "spec", cfg)...)
+	declared = append(declared, argModels(crArgs(u, inputs, "spec", "args"), env, "", "spec", cfg)...)
 	declared = append(declared,
 		extractAnnotationModels(u.GetAnnotations(), SourceWorkloadAnnotation, "metadata.annotations")...)
 	inputs.Components = append(inputs.Components, declared...)
@@ -284,6 +246,58 @@ func (s *NIMServiceScraper) Scrape(ctx context.Context, w Workload, cfg *Inferen
 		ScrapeTimestamp: t,
 	}}
 	return inputs, nil
+}
+
+// crEnv reads the env list at fields from a CR. A malformed entry is
+// recorded on inputs and left in place as one whose value the spec does
+// not state, so the remaining entries keep their indices in evidence
+// locators and nothing expands from it.
+func crEnv(u *unstructured.Unstructured, inputs *BOMInputs, fields ...string) []corev1.EnvVar {
+	path := strings.Join(fields, ".")
+	raw, _, err := unstructured.NestedSlice(u.Object, fields...)
+	if err != nil {
+		inputs.Errors = append(inputs.Errors, fmt.Errorf("%s: %w; skipped", path, err))
+		return nil
+	}
+	env := make([]corev1.EnvVar, len(raw))
+	for i, item := range raw {
+		env[i].ValueFrom = &corev1.EnvVarSource{}
+		m, ok := item.(map[string]interface{})
+		if !ok {
+			inputs.Errors = append(inputs.Errors, fmt.Errorf("%s[%d]: not an object (%T); skipped", path, i, item))
+			continue
+		}
+		var e corev1.EnvVar
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(m, &e); err != nil {
+			inputs.Errors = append(inputs.Errors, fmt.Errorf("%s[%d]: %w; skipped", path, i, err))
+			continue
+		}
+		env[i] = e
+	}
+	return env
+}
+
+// crArgs reads the args list at fields from a CR. A non-string element
+// is recorded on inputs and left empty in place, so the remaining args
+// keep their indices in evidence locators and an empty value is never
+// read as a model.
+func crArgs(u *unstructured.Unstructured, inputs *BOMInputs, fields ...string) []string {
+	path := strings.Join(fields, ".")
+	raw, _, err := unstructured.NestedSlice(u.Object, fields...)
+	if err != nil {
+		inputs.Errors = append(inputs.Errors, fmt.Errorf("%s: %w; skipped", path, err))
+		return nil
+	}
+	args := make([]string, len(raw))
+	for i, item := range raw {
+		s, ok := item.(string)
+		if !ok {
+			inputs.Errors = append(inputs.Errors, fmt.Errorf("%s[%d]: not a string (%T); skipped", path, i, item))
+			continue
+		}
+		args[i] = s
+	}
+	return args
 }
 
 // nimModelFromImagePath returns <org>/<name> for a repository of the

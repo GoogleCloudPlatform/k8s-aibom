@@ -44,6 +44,8 @@ var kserveHandledKinds = []WorkloadKind{
 //   - spec.predictor.model.modelFormat.name  → runtime (Declared)
 //   - spec.predictor.model.modelFormat.version → runtime version (Declared)
 //   - spec.predictor.model.storageUri        → model identity (Declared)
+//   - spec.predictor.model.{args,env}        → model claims through the
+//     arg-flag and env-name allowlists (--model_id, HF_MODEL_ID, …)
 //   - spec.predictor.model.runtime           → referenced ServingRuntime
 //   - spec.predictor.serviceAccountName      → IAM identity
 //   - metadata.annotations (model.k8saibom.dev/*)  → additional model claims
@@ -57,8 +59,8 @@ var kserveHandledKinds = []WorkloadKind{
 // Deployment → ReplicaSet → Pod, which is deferred to post-v1 polish.
 //
 // Access uses *unstructured.Unstructured rather than a typed kserve
-// Go client. The unstructured surface is intentionally small (4 nested
-// field paths + workload annotations) and the dependency weight of the
+// Go client. The unstructured surface is intentionally small (a few
+// nested field paths + workload annotations) and the dependency weight of the
 // kserve Go module is significant. See docs/external-crd-versions.md
 // for the rationale and migration plan.
 type KServeInferenceServiceScraper struct {
@@ -96,13 +98,11 @@ func (s *KServeInferenceServiceScraper) HandlesKind(k WorkloadKind) bool {
 // Workload.Object MUST be a *unstructured.Unstructured (no typed kserve
 // client dependency).
 //
-// The cfg parameter is accepted to satisfy the Scraper interface but is
-// not consumed: v1 KServe scraping extracts declared values (storageUri,
-// predictor.model.runtime) from the InferenceService CR rather than
-// pattern-matching against images. When KServe gains pod-template
-// scraping (post-v1), this is where cfg starts being consulted —
-// changing it is local to this scraper, not the interface.
-func (s *KServeInferenceServiceScraper) Scrape(ctx context.Context, w Workload, _ *InferenceConfig) (*BOMInputs, error) {
+// cfg supplies the arg-flag and env-name allowlists for
+// spec.predictor.model.{args,env}; with a nil cfg those fields name no
+// model. The runtime image patterns are not consulted: the runtime comes
+// from modelFormat.
+func (s *KServeInferenceServiceScraper) Scrape(ctx context.Context, w Workload, cfg *InferenceConfig) (*BOMInputs, error) {
 	if w.Object == nil {
 		return nil, fmt.Errorf("inference.kserve: workload Object is nil for kind %s/%s/%s",
 			w.Kind.Group, w.Kind.Version, w.Kind.Kind)
@@ -123,7 +123,7 @@ func (s *KServeInferenceServiceScraper) Scrape(ctx context.Context, w Workload, 
 		extractAnnotationModels(u.GetAnnotations(), SourceWorkloadAnnotation, "metadata.annotations")...)
 
 	// spec.predictor.model + spec.predictor.serviceAccountName extraction.
-	inputs.Components = append(inputs.Components, s.extractPredictor(u, inputs)...)
+	inputs.Components = append(inputs.Components, s.extractPredictor(u, inputs, cfg)...)
 
 	// Signature verification (Design 002) over the declared model
 	// components, from the InferenceService's own annotations.
@@ -147,11 +147,11 @@ func (s *KServeInferenceServiceScraper) Scrape(ctx context.Context, w Workload, 
 	return inputs, nil
 }
 
-// extractPredictor reads the four documented spec.predictor.* fields
+// extractPredictor reads the documented spec.predictor.* fields
 // from the unstructured InferenceService and emits the corresponding
 // Components. A field of the wrong type is recorded as an error on
 // inputs and read as absent.
-func (s *KServeInferenceServiceScraper) extractPredictor(u *unstructured.Unstructured, inputs *BOMInputs) []Component {
+func (s *KServeInferenceServiceScraper) extractPredictor(u *unstructured.Unstructured, inputs *BOMInputs, cfg *InferenceConfig) []Component {
 	var out []Component
 
 	// A parent that is not an object is recorded once; the fields
@@ -235,6 +235,26 @@ func (s *KServeInferenceServiceScraper) extractPredictor(u *unstructured.Unstruc
 			},
 			Properties: props,
 		})
+	}
+
+	// spec.predictor.model embeds a container, whose args and env KServe
+	// merges into the serving container. The HuggingFace runtime is told
+	// which Hub model to load this way (--model_id), without a
+	// storageUri. A model that is not an object was recorded above.
+	if v, _ := nestedPresent(u.Object, "spec", "predictor", "model"); v != nil {
+		if _, ok := v.(map[string]interface{}); ok {
+			const base = "spec.predictor.model"
+			env := crEnv(u, inputs, "spec", "predictor", "model", "env")
+			args := crArgs(u, inputs, "spec", "predictor", "model", "args")
+			models := append(envVarModels(env, "", base, cfg),
+				argModels(args, env, "", base, cfg)...)
+			if serviceAccountName != "" {
+				for i := range models {
+					models[i].Properties["kserve.serviceAccountName"] = serviceAccountName
+				}
+			}
+			out = append(out, models...)
+		}
 	}
 
 	return out

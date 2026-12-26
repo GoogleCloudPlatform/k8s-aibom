@@ -415,6 +415,10 @@ modelEnvVarNames:
 modelArgFlags:
   - --model
   - --model-id
+  # KServe's HuggingFace server (kserve/huggingfaceserver) spells the
+  # flag with an underscore. Its --model_name is the name the model is
+  # served under, not a model identity, and is left out.
+  - --model_id
   - --model-path
   - --model-repository
   - --model-name
