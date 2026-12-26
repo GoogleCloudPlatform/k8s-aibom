@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -163,6 +164,50 @@ func TestRootDescendants_ClosureAndPods(t *testing.T) {
 	}
 	if len(pods) != 1 || pods[0].Name != "theirs" {
 		t.Errorf("directly owned pods belong to the root: %v", podNames(pods))
+	}
+}
+
+// An LLMInferenceService can own a DisaggregatedSet instead of a serving
+// Deployment. The set must be in the closure before its LWS, StatefulSet,
+// and Pod can be reached; an untracked set must not be traversed.
+func TestRootDescendants_DisaggregatedSetBranch(t *testing.T) {
+	ctx := context.Background()
+	ns := "ns"
+	root := unstructuredObj("serving.kserve.io/v1alpha2", "LLMInferenceService", ns, "service", "uid-service")
+	set := unstructuredObj("disaggregatedset.x-k8s.io/v1", "DisaggregatedSet", ns, "roles", "uid-set",
+		ownerRefTo("serving.kserve.io/v1alpha2", "LLMInferenceService", root.GetName(), root.GetUID()))
+	lws := unstructuredObj("leaderworkerset.x-k8s.io/v1", "LeaderWorkerSet", ns, "decode", "uid-lws",
+		ownerRefTo("disaggregatedset.x-k8s.io/v1", "DisaggregatedSet", set.GetName(), set.GetUID()))
+	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "decode-0", Namespace: ns, UID: "uid-sts",
+		OwnerReferences: []metav1.OwnerReference{ownerRefTo("leaderworkerset.x-k8s.io/v1", "LeaderWorkerSet", lws.GetName(), lws.GetUID())}}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "decode-0-0", Namespace: ns, UID: "uid-pod",
+		OwnerReferences: []metav1.OwnerReference{ownerRefTo("apps/v1", "StatefulSet", sts.Name, sts.UID)}}}
+	direct := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: ns, UID: "uid-main",
+		OwnerReferences: []metav1.OwnerReference{ownerRefTo("serving.kserve.io/v1alpha2", "LLMInferenceService", root.GetName(), root.GetUID())}}}
+	stale := unstructuredObj("disaggregatedset.x-k8s.io/v1", "DisaggregatedSet", ns, "stale", "uid-stale",
+		ownerRefTo("serving.kserve.io/v1alpha2", "LLMInferenceService", root.GetName(), "old-service-uid"))
+	c := fake.NewClientBuilder().WithScheme(rollupScheme()).WithObjects(set, lws, sts, pod, direct, stale).Build()
+	tracked := rollupTracked()
+	dsetGK := schema.GroupKind{Group: "disaggregatedset.x-k8s.io", Kind: "DisaggregatedSet"}
+	tracked.Add(dsetGK)
+	r := &WorkloadReconciler{Client: c, Tracked: tracked}
+
+	owned, pods := r.rootDescendants(ctx, root)
+	want := []string{"Deployment/main", "DisaggregatedSet/roles", "LeaderWorkerSet/decode", "StatefulSet/decode-0"}
+	if got := ownedStrings(owned); !reflect.DeepEqual(got, want) {
+		t.Fatalf("owned = %v, want %v", got, want)
+	}
+	if got := podNames(pods); !reflect.DeepEqual(got, []string{"decode-0-0"}) {
+		t.Fatalf("pods = %v, want [decode-0-0]", got)
+	}
+
+	tracked.Remove(dsetGK)
+	owned, pods = r.rootDescendants(ctx, root)
+	if got := ownedStrings(owned); !reflect.DeepEqual(got, []string{"Deployment/main"}) {
+		t.Errorf("untracked set: owned = %v, want [Deployment/main]", got)
+	}
+	if len(pods) != 0 {
+		t.Errorf("untracked set: pods = %v, want none", podNames(pods))
 	}
 }
 
