@@ -33,9 +33,9 @@ Organizations running k8s-aibom on their own clusters and willing to say so.
 ## How to add an entry
 
 Open a pull request editing this file, or, if a pull request is more than
-you have time for, open an issue titled "Adopter: <organization>" with the
-same details and a maintainer will add the row:
-<https://github.com/GoogleCloudPlatform/k8s-aibom/issues/new?title=Adopter:%20%3Corganization%3E>.
+you have time for, fill in the short adopter form and a maintainer will add
+the row:
+<https://github.com/GoogleCloudPlatform/k8s-aibom/issues/new?template=adopter.yml>.
 For an adopter row we need the
 organization name, the month you started, and one sentence; a contact is
 optional and never published without asking. For a distribution row, a link
