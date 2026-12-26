@@ -167,8 +167,11 @@ or a mirror path. The Component keeps the image reference as written.
   owner. Pattern-match-derived attributes are never `declared`.
 - **Version: image tag only if semver-shaped.** The version field is
   populated with the image tag if the tag matches the pattern
-  `^v?\d+\.\d+(\.\d+)?(-[\w.]+)?$` (i.e., `v0.6.3`, `0.6.3`, `v1.0`,
-  `24.01-py3`, `v0.6.3-rc1`). Tags like `latest`, `nightly-20251025`,
+  `^v?\d+(?:\.\d+){1,3}(?:\.?(?:a|b|rc|post|dev)\d+)*(?:-[\w.]+)*$`
+  (i.e., `v0.6.3`, `0.6.3`, `v1.0`, `24.01-py3`, `v0.6.3-rc1`). That
+  includes PEP 440 suffixes (`v0.8.5.post1`, `v0.30.0rc1`), four-part
+  releases (`v0.9.0.1`) and several variant segments
+  (`v0.25.1-x86_64-cu129`). Tags like `latest`, `nightly-20251025`,
   `main`, or git SHAs leave the version empty. The raw tag is preserved
   in the Component's `k8s-aibom:image:tag` property for traceability.
 

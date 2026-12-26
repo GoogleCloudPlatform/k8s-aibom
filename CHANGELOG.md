@@ -164,6 +164,15 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- **Runtime version is recorded for post-releases, release candidates and
+  multi-part variant tags.** The version check accepted at most three
+  numbers and one `-` suffix, so tags such as `v0.8.5.post1`,
+  `v0.30.0rc1`, `v0.9.0.1` and `v0.25.1-x86_64-cu129` left the runtime
+  component's version and `status.summary.runtime.version` empty.
+  Documents for workloads on such tags gain the version, as does the
+  `runtime_version` label of `aibom_workload_info`; all others are
+  unchanged.
+
 - **AIBOMs can be created on clusters that enforce owner-reference
   permissions (OpenShift).** Every reconciler wrote the AIBOM's owner
   reference with `blockOwnerDeletion: true`, the library default. Where
