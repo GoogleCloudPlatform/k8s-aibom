@@ -14,6 +14,13 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Changed
 
+- **Training and evaluation dataset mounts name their storage.** A
+  dataset component recorded only the mount's name and path, so jobs
+  reading different PVCs at `/data` looked the same. It now also carries
+  `k8s-aibom:volume:source` (the kind) and `k8s-aibom:volume:sourceName`
+  (such as the claim name). Documents for jobs with a dataset mount are
+  regenerated once; the component's name is unchanged.
+
 - **Kyverno policy cookbook** (#473). Migrated both audit-only recipes
   from `ClusterPolicy` to CEL-based `ValidatingPolicy` and documented
   the read permissions needed for background scans of AIBOMs.
