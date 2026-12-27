@@ -34,6 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        fetch-depth: 2
     - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
       with:
         go-version-file: go.mod
@@ -55,15 +57,16 @@ jobs:
       # Released sections must match their tag (#418), fragments must carry
       # a valid section, and non-release PRs must not edit CHANGELOG.md (#440).
       env:
-        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        EVENT_NAME: ${{ github.event_name }}
       run: |
         git fetch --quiet --depth=1 origin "refs/tags/v*:refs/tags/v*"
-        if [ -n "$PR_BASE_SHA" ]; then
-          git fetch --quiet --depth=1 origin "$PR_BASE_SHA"
+        BASE_REF=""
+        if [ "$EVENT_NAME" = "pull_request" ]; then
+          BASE_REF="HEAD^1"
         fi
         hack/verify-changelog-released_test.sh
         go test -race ./hack/changelog/...
-        make verify-changelog CHANGELOG_BASE_REF="$PR_BASE_SHA"
+        make verify-changelog CHANGELOG_BASE_REF="$BASE_REF"
 
   olm-bundle:
     runs-on: ubuntu-latest
