@@ -196,6 +196,7 @@ priority over adapter-only components. Omitted components are counted as
 | `spec.predictor.model.modelFormat.version` | Runtime Component version |
 | `spec.predictor.model.runtime` | Recorded as `k8s-aibom:kserve:runtime:ref` property (not followed in v1) |
 | `spec.predictor.model.storageUri` | ML-model Component identity |
+| `spec.predictor.model.args`, `spec.predictor.model.env` | ML-model Components through the arg-flag and env-name allowlists (for example `--model_id` for the HuggingFace runtime); `$(VAR_NAME)` in args expands from `env` |
 | `spec.predictor.serviceAccountName` | Recorded as `k8s-aibom:kserve:serviceAccountName` property |
 | `metadata.annotations` (`model.k8saibom.dev/*`) | Additional ML-model Components |
 
@@ -223,7 +224,7 @@ scraper work:
 **Why no kserve Go module dependency.** v1 deliberately uses
 `*unstructured.Unstructured` rather than the typed
 `kserve.io/api/v1beta1` Go module. The extraction surface is small
-(4 nested field paths + workload annotations); the module adds
+(a few nested field paths + workload annotations); the module adds
 ~20MB of transitive go.sum entries; the unstructured access is
 contained in one file and easy to swap if the surface ever grows. See
 the godoc on `KServeInferenceServiceScraper` for details on how
