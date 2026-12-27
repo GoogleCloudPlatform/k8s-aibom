@@ -84,9 +84,84 @@ func fragmentsAt(ref, dirPath string) ([]fragment, error) {
 	return frags, nil
 }
 
+// commitOID resolves ref to its commit object ID without passing ref as a git
+// command-line argument.
+func commitOID(ref string) (string, error) {
+	if strings.ContainsAny(ref, "\r\n") {
+		return "", fmt.Errorf("invalid git ref %q", ref)
+	}
+	cmd := exec.Command("git", "cat-file", "--batch-check")
+	cmd.Stdin = strings.NewReader(ref + "^{commit}\n")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git cat-file --batch-check %s: %w", ref, err)
+	}
+	fields := strings.Fields(string(bytes.TrimSpace(out)))
+	if len(fields) == 3 && fields[1] == "commit" {
+		return fields[0], nil
+	}
+	return "", fmt.Errorf("cannot resolve base ref %q", ref)
+}
+
+// resolveMergeBase returns a merge base of baseRef and HEAD, so comparing a
+// local branch against origin/main ignores commits that landed on main after
+// the branch diverged. In a shallow clone where HEAD and baseRef share no
+// fetched history (such as a depth-1 CI checkout), it falls back to baseRef.
+func resolveMergeBase(baseRef string) (string, error) {
+	baseOID, err := commitOID(baseRef)
+	if err != nil {
+		return "", err
+	}
+	headOID, err := commitOID("HEAD")
+	if err != nil {
+		return baseOID, nil
+	}
+	if baseOID == headOID {
+		return baseOID, nil
+	}
+	cmd := exec.Command("git", "rev-list", "--boundary", "--stdin")
+	cmd.Stdin = strings.NewReader(headOID + "\n^" + baseOID + "\n")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git rev-list %s..HEAD: %w", baseRef, err)
+	}
+	trimmed := strings.TrimSpace(string(out))
+	if trimmed == "" {
+		// HEAD is an ancestor of baseRef, so HEAD itself is the merge base.
+		return headOID, nil
+	}
+	var boundaries []string
+	for line := range strings.SplitSeq(trimmed, "\n") {
+		if oid, ok := strings.CutPrefix(line, "-"); ok && oid != "" {
+			boundaries = append(boundaries, oid)
+		}
+	}
+	if len(boundaries) == 0 {
+		// No shared ancestor in this clone (e.g., depth-1 shallow CI checkout).
+		return baseOID, nil
+	}
+	if len(boundaries) == 1 {
+		return boundaries[0], nil
+	}
+	topCmd := exec.Command("git", "rev-list", "--topo-order", "--max-count=1", "--stdin")
+	topCmd.Stdin = strings.NewReader(strings.Join(boundaries, "\n") + "\n")
+	topOut, err := topCmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git rev-list merge-base for %s: %w", baseRef, err)
+	}
+	if mb := strings.TrimSpace(string(topOut)); mb != "" {
+		return mb, nil
+	}
+	return baseOID, nil
+}
+
 func checkAgainstBase(changelogPath, dirPath, baseRef string, current parsedChangelog, raw string, remaining []fragment) error {
+	baseCommit, err := resolveMergeBase(baseRef)
+	if err != nil {
+		return err
+	}
 	repoPath := filepath.ToSlash(filepath.Clean(changelogPath))
-	kind, baseBytes, _, err := gitObject(baseRef + ":" + repoPath)
+	kind, baseBytes, _, err := gitObject(baseCommit + ":" + repoPath)
 	if err != nil {
 		return err
 	}
@@ -156,7 +231,7 @@ func checkAgainstBase(changelogPath, dirPath, baseRef string, current parsedChan
 		return reject("fragment %s was not assembled (run make changelog-release)", remaining[0].name)
 	}
 	pending := entries(base.unreleased)
-	frags, err := fragmentsAt(baseRef, dirPath)
+	frags, err := fragmentsAt(baseCommit, dirPath)
 	if err != nil {
 		return err
 	}

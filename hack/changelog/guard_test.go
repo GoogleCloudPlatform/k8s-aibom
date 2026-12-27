@@ -327,3 +327,63 @@ func TestVerify_PatchForwardPort(t *testing.T) {
 		})
 	}
 }
+
+// A branch behind main must not fail verify when main moved CHANGELOG.md.
+func TestVerify_UsesMergeBaseWhenBranchIsBehindBase(t *testing.T) {
+	base := guardRepo(t, intro+history, nil)
+	mainBranch := runGit(t, ".", "rev-parse", "--abbrev-ref", "HEAD")
+
+	// Start a feature branch at base and add a fragment without touching CHANGELOG.md.
+	runGit(t, ".", "checkout", "-q", "-b", "feat/behind-main")
+	writeTestFile(t, "changelog.d/10-feat.md", "Fixed\n\n- **Branch fix** (#10).\n")
+	runGit(t, ".", "add", "changelog.d/10-feat.md")
+	runGit(t, ".", "commit", "-q", "-m", "add fragment")
+
+	// Advance main with a new release in CHANGELOG.md.
+	runGit(t, ".", "checkout", "-q", mainBranch)
+	writeTestFile(t, "CHANGELOG.md", intro+"## [1.8.0] - 2027-01-15\n\n### Fixed\n\n- **Main fix** (#9).\n\n"+history)
+	runGit(t, ".", "commit", "-q", "-am", "release 1.8.0 on main")
+
+	// Back on the behind-main feature branch, verifying against main must pass.
+	runGit(t, ".", "checkout", "-q", "feat/behind-main")
+	if err := verifyRepo(mainBranch); err != nil {
+		t.Fatalf("behind-main branch failed against %s: %v", mainBranch, err)
+	}
+
+	// An unauthorized CHANGELOG.md edit on the feature branch must still fail.
+	writeTestFile(t, "CHANGELOG.md", intro+"### Fixed\n\n- **Sneaky** (#10).\n\n"+history)
+	wantError(t, verifyRepo(mainBranch), "expected exactly one new release")
+
+	// When HEAD is an ancestor of baseRef, clean working tree passes and direct edit fails.
+	runGit(t, ".", "checkout", "-q", "--", "CHANGELOG.md")
+	runGit(t, ".", "checkout", "-q", base)
+	if err := verifyRepo(mainBranch); err != nil {
+		t.Fatalf("ancestor HEAD failed against %s: %v", mainBranch, err)
+	}
+	writeTestFile(t, "CHANGELOG.md", intro+"### Fixed\n\n- **Direct** (#11).\n\n"+history)
+	wantError(t, verifyRepo(mainBranch), "expected exactly one new release")
+	runGit(t, ".", "checkout", "-q", "--", "CHANGELOG.md")
+
+	// Bad base refs fail cleanly without treating them as git flags.
+	for _, bad := range []string{"--all", "-n1", "refs/heads/does-not-exist", "HEAD\n--all"} {
+		if err := verifyRepo(bad); err == nil {
+			t.Fatalf("accepted bad base ref %q", bad)
+		}
+	}
+
+	// Unrelated history (as in a depth-1 shallow CI checkout) falls back to baseRef directly.
+	runGit(t, ".", "checkout", "-q", "--orphan", "shallow-base")
+	runGit(t, ".", "rm", "-rfq", ".")
+	writeTestFile(t, "CHANGELOG.md", intro+history)
+	writeTestFile(t, "changelog.d/README.md", "# docs\n")
+	runGit(t, ".", "add", ".")
+	runGit(t, ".", "commit", "-q", "-m", "unrelated base")
+	shallowBase := runGit(t, ".", "rev-parse", "HEAD")
+
+	runGit(t, ".", "checkout", "-q", "feat/behind-main")
+	if err := verifyRepo(shallowBase); err != nil {
+		t.Fatalf("unrelated identical base failed: %v", err)
+	}
+	writeTestFile(t, "CHANGELOG.md", intro+"### Fixed\n\n- **Sneaky** (#12).\n\n"+history)
+	wantError(t, verifyRepo(shallowBase), "expected exactly one new release")
+}
