@@ -48,6 +48,9 @@ func (r *AIBOMInfoGCReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err := r.Get(ctx, req.NamespacedName, &a); err != nil {
 		if apierrors.IsNotFound(err) {
 			metrics.ForgetWorkloadInfo(req.String())
+			// And what the workload reconcilers kept in memory for it
+			// (the emission record, with any status still owed).
+			forgetEmitted(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err

@@ -18,7 +18,9 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -318,8 +320,11 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 			}
 			r.Pools.forget(client.ObjectKeyFromObject(aibom))
 			metrics.ForgetWorkloadInfo(client.ObjectKeyFromObject(aibom).String())
+			r.emittedStore().forget(client.ObjectKeyFromObject(aibom))
 		} else if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("get orphaned AIBOM: %w", err)
+		} else {
+			r.emittedStore().forget(types.NamespacedName{Name: req.AIBOMName, Namespace: req.Workload.Namespace})
 		}
 		return ctrl.Result{}, nil
 	}
@@ -375,7 +380,9 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// emitted.
 		if s := existing.Status.Summary; s != nil && s.InferencePoolLookup == aibomv1beta1.InferencePoolLookupKnown {
 			s.InferencePoolLookup = aibomv1beta1.InferencePoolLookupUnavailable
-			if err := r.Status().Update(ctx, &existing); err != nil {
+			err := r.Status().Update(ctx, &existing)
+			r.noteStatusWrite(aibomKey, &existing, err)
+			if err != nil {
 				if apierrors.IsConflict(err) {
 					return ctrl.Result{Requeue: true}, nil //nolint:staticcheck // keep rate-limited requeue semantics; RequeueAfter migration is a deliberate follow-up
 				}
@@ -405,6 +412,10 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 			)
 			// The document is unchanged, so it carries exactly these facts.
 			r.Pools.remember(&existing, pools)
+			// The status of this very document is there to be read:
+			// nothing is owed for it any more (a write whose
+			// acknowledgement was lost did land).
+			r.emittedStore().settle(aibomKey)
 			r.countExtractionErrors(inputs.Errors)
 			next := r.StatusBuilder.BuildFastPathStatus(&existing.Status, req.Generation)
 			// Same facts as the document (the hashes match), so only the
@@ -421,7 +432,9 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 				return ctrl.Result{}, nil
 			}
 			existing.Status = next
-			if err := r.Status().Update(ctx, &existing); err != nil {
+			err := r.Status().Update(ctx, &existing)
+			r.noteStatusWrite(aibomKey, &existing, err)
+			if err != nil {
 				if apierrors.IsConflict(err) {
 					return ctrl.Result{Requeue: true}, nil //nolint:staticcheck // keep rate-limited requeue semantics; RequeueAfter migration is a deliberate follow-up
 				}
@@ -433,13 +446,68 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 			publishWorkloadInfo(aibomKey, existing.Status.Summary, req.Workload.Pods, inputs)
 			return ctrl.Result{}, nil
 		}
+		// Status repair: every sink accepted exactly this document for
+		// this object, and the status write that should have followed
+		// failed. The sinks have it; only the status is owed. Write the
+		// status built with that delivery instead of building and
+		// delivering the document a second time. A copy of the AIBOM
+		// that is stale (the write did land, or the object was replaced)
+		// conflicts here and is read again.
+		if !documentInStatus(&existing) {
+			if owed, ok := r.emittedStore().pendingFor(aibomKey, existing.UID, req.Workload.UID, inputHash); ok {
+				// The document and what was recorded about its delivery
+				// are those of the accepted delivery. What describes the
+				// present is brought up to date, as on the fast path:
+				// the time, the workload generation, and whether the
+				// pool facts could be confirmed just now.
+				next := r.StatusBuilder.BuildFastPathStatus(owed, req.Generation)
+				setSummaryInferencePools(next.Summary, pools, poolLookup)
+				existing.Status = next
+				err := r.Status().Update(ctx, &existing)
+				r.noteStatusWrite(aibomKey, &existing, err)
+				if err != nil {
+					if apierrors.IsConflict(err) {
+						return ctrl.Result{Requeue: true}, nil //nolint:staticcheck // keep rate-limited requeue semantics; RequeueAfter migration is a deliberate follow-up
+					}
+					r.recordStatusPersistFailure(&existing, req, err)
+					return ctrl.Result{}, fmt.Errorf("update AIBOM status (repair): %w", err)
+				}
+				r.Pools.wrote(&existing)
+				r.Pools.remember(&existing, pools)
+				r.countExtractionErrors(inputs.Errors)
+				publishWorkloadInfo(aibomKey, existing.Status.Summary, req.Workload.Pods, inputs)
+				r.emittedStore().record(aibomKey, existing.UID, inputHash)
+				return ctrl.Result{}, nil
+			}
+			// Stale cache, status not yet visible at all: this process
+			// wrote a status for this very object moments ago (any
+			// status: a document, a failure condition), or attempted a
+			// write whose outcome it does not know, and this copy is
+			// not at the version that write produced. It may be from
+			// before the write, whatever the inputs are now. Building
+			// from it would deliver a document and then conflict. Wait
+			// for the cache. The wait is bounded: a status that is still
+			// missing after bootstrapRaceWindow is not coming and is
+			// written again. KubeAI Models are
+			// exempt, as they are from the bootstrap wait below: a
+			// replacement Model inherits the AIBOM, and one left without
+			// status is repaired on the replacement's first reconcile.
+			if req.Workload.Kind != scraper.KubeAIModelKind &&
+				r.emittedStore().wroteWithin(aibomKey, existing.UID, existing.ResourceVersion, bootstrapRaceWindow) {
+				logger.V(1).Info("AIBOM status written by this process is not yet visible, deferring briefly",
+					"workload_namespace", req.Workload.Namespace,
+					"workload_name", req.Workload.Name,
+				)
+				return ctrl.Result{RequeueAfter: BootstrapRaceRequeueAfter}, nil
+			}
+		}
 		// Stale cache: this process already emitted exactly this document
 		// and wrote its hash, but the informer cache has not delivered
 		// that status yet, so existing still carries the previous hash.
 		// Emitting again would duplicate the document in every sink and
 		// writing status from this stale copy would only conflict. Wait
 		// for the cache; the next reconcile takes the fast path above.
-		if r.emittedBefore(aibomKey, inputHash) {
+		if documentInStatus(&existing) && r.emittedBefore(aibomKey, existing.UID, inputHash) {
 			logger.V(1).Info("AIBOM status not yet caught up with the last emission, deferring briefly",
 				"workload_namespace", req.Workload.Namespace,
 				"workload_name", req.Workload.Name,
@@ -466,7 +534,11 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// InputHash. Note: If customer-authored AIBOM CRs are ever supported
 		// (e.g., via a future admission webhook), the webhook must initialize
 		// Status.LastReconciled to a non-nil sentinel value so they are not
-		// misidentified as a bootstrap race and deferred indefinitely.
+		// misidentified as a bootstrap race.
+		// The deferral ends bootstrapRaceWindow after the AIBOM was
+		// created. A status write that has not landed by then failed, or
+		// the process that owed it is gone, and only this reconcile can
+		// redo it.
 		// The deferral MUST carry its own requeue: the Owns-watch is
 		// predicated on GenerationChangedPredicate, so the Status
 		// Update event this branch previously waited for is filtered
@@ -480,7 +552,8 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// hash above already handles successful writes awaiting cache sync.
 		// See TestIntegration_KubeAIReconcileFailuresAndRestart, subtest
 		// "replacement retries after owner update".
-		if existing.Status.LastReconciled == nil && req.Workload.Kind != scraper.KubeAIModelKind {
+		if existing.Status.LastReconciled == nil && req.Workload.Kind != scraper.KubeAIModelKind &&
+			time.Since(existing.CreationTimestamp.Time) < bootstrapRaceWindow {
 			logger.V(1).Info("AIBOM Status not yet populated by prior reconcile, deferring briefly",
 				"workload_namespace", req.Workload.Namespace,
 				"workload_name", req.Workload.Name,
@@ -541,6 +614,15 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		},
 	}
 	op, err := controllerutil.CreateOrUpdate(ctx, r.Client, aibom, func() error {
+		if existingErr == nil && existing.UID != aibom.UID {
+			// The AIBOM read at the top of this reconcile is not the
+			// object found now (aibom.UID is empty when there is none):
+			// it was deleted, and perhaps created again, in between.
+			// Every decision above (pool facts, deferral, what the
+			// previous status said) was about the old object. Change
+			// nothing on the new one from them.
+			return errAIBOMReplaced
+		}
 		// Spec: set on create AND update so a manual edit is rolled
 		// back. The CR is fully controller-owned in v1.
 		aibom.Spec = aibomv1beta1.AIBOMSpec{
@@ -554,14 +636,35 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		}
 		return req.SetOwnerReference(aibom)
 	})
+	if errors.Is(err, errAIBOMReplaced) {
+		logger.Info("AIBOM was replaced during the reconcile; retrying against the current object",
+			"workload_namespace", req.Workload.Namespace,
+			"workload_name", req.Workload.Name,
+		)
+		return ctrl.Result{Requeue: true}, nil //nolint:staticcheck // keep rate-limited requeue semantics; RequeueAfter migration is a deliberate follow-up
+	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("create-or-update AIBOM: %w", err)
 	}
 	logger.V(1).Info("CreateOrUpdate result", "op", op, "workload_namespace", req.Workload.Namespace, "workload_kind", req.Workload.Kind.Kind, "workload_name", req.Workload.Name)
+	aibom.Status = status
+	delivered := !sinkFailed && (status.BOMDocument == nil || !status.BOMDocument.Truncated)
+	if delivered {
+		// Every sink has this document now, whatever becomes of the
+		// status write below. Remember its routing facts and the status
+		// that goes with it for this AIBOM object: a retry writes that
+		// status rather than deliver again, and a retry while the pool
+		// view is unavailable carries the same facts (see
+		// inferencePoolFacts). A document a sink rejected, or a
+		// truncated one, is not recorded: it replaces nothing that was
+		// accepted before it.
+		r.emittedStore().accepted(aibomKey, aibom.UID, req.Workload.UID, pools, inputHash, &status)
+	}
 
 	// Persist status separately (status subresource).
-	aibom.Status = status
-	if err := r.Status().Update(ctx, aibom); err != nil {
+	err = r.Status().Update(ctx, aibom)
+	r.noteStatusWrite(aibomKey, aibom, err)
+	if err != nil {
 		if apierrors.IsConflict(err) {
 			// Conflict means another reconcile cycle is racing us;
 			// requeue and the next pass picks up the latest state.
@@ -577,9 +680,9 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// A truncated document was delivered nowhere: a later reconcile
 		// under a configuration that can deliver it must not be taken
 		// for a stale cache (see truncatedDocumentDeliverable).
-		r.emittedStore().forget(aibomKey)
+		r.emittedStore().unconfirm(aibomKey)
 	} else {
-		r.emittedStore().record(aibomKey, inputHash)
+		r.emittedStore().record(aibomKey, aibom.UID, inputHash)
 	}
 	if sinkFailed {
 		// Deterministic self-heal: without this, a re-emit would wait
@@ -612,39 +715,226 @@ func truncatedDocumentDeliverable(ref *aibomv1beta1.BOMDocumentRef, snap *config
 }
 
 // emittedBefore reports whether this process already emitted a document
-// with this input hash for the AIBOM and recorded it (see emitted). It
-// covers the window between a status write and the informer cache
-// catching up to it: the reconcile defers briefly instead of emitting
-// the same document a second time or writing status from a stale copy.
-func (r *WorkloadReconciler) emittedBefore(key types.NamespacedName, inputHash string) bool {
+// with this input hash for this AIBOM object and recorded it (see
+// emitted). It covers the window between a status write and the informer
+// cache catching up to it: the reconcile defers briefly instead of
+// emitting the same document a second time or writing status from a
+// stale copy. The record is bound to the object's UID: an AIBOM deleted
+// and created again under the same name is another object, and the old
+// record must not hold back its first status.
+func (r *WorkloadReconciler) emittedBefore(key types.NamespacedName, uid types.UID, inputHash string) bool {
 	if inputHash == "" {
 		return false
 	}
-	return r.emittedStore().is(key, inputHash)
+	return r.emittedStore().is(key, uid, inputHash)
 }
 
-// emittedHashes is the per-process record behind emittedBefore.
+// emission is what this process knows about the documents it produced
+// for one AIBOM object.
+type emission struct {
+	// uid is the AIBOM object the record is about.
+	uid types.UID
+	// hash is the input hash of the last document whose status write
+	// succeeded with every sink delivered; empty when there is none.
+	hash string
+	// pools are the routing facts of the last document every sink
+	// accepted for the object, whether or not its status write
+	// succeeded. accepted is false until there is one.
+	pools    []scraper.InferencePoolMembership
+	accepted bool
+	// owed is the status of that document while its status write has
+	// not succeeded, with the input hash it was built from; nil once
+	// the status is written.
+	owed     *aibomv1beta1.AIBOMStatus
+	owedHash string
+	// owedFor is the UID of the workload that document describes: the
+	// status is not owed to an AIBOM a replacement workload inherited.
+	owedFor types.UID
+	// writtenAt is when this process last wrote a status of any kind
+	// for the object, or attempted a write whose outcome it does not
+	// know; zero when it never did. writtenVersion is the object's
+	// resourceVersion after that write, empty when the outcome is
+	// unknown.
+	writtenAt      time.Time
+	writtenVersion string
+}
+
+// errAIBOMReplaced stops CreateOrUpdate from changing an AIBOM that is
+// not the object the reconcile read at its start.
+var errAIBOMReplaced = errors.New("AIBOM replaced during the reconcile")
+
+// noteStatusWrite records the outcome of a status write to a for the
+// stale read guard (wroteWithin).
+//
+//   - Acknowledged: the object now has a.ResourceVersion. A later read
+//     at that version is this write and nothing older.
+//   - Refused by the API server (a conflict, or any other 4xx answer):
+//     the object was not changed. Nothing is recorded.
+//   - Anything else (a timeout, a broken connection, a 5xx): it is not
+//     known whether the write landed. It counts as if it had, at a
+//     version this process never saw.
+func (r *WorkloadReconciler) noteStatusWrite(key types.NamespacedName, a *aibomv1beta1.AIBOM, err error) {
+	if err == nil {
+		r.emittedStore().wrote(key, a.UID, a.ResourceVersion)
+		return
+	}
+	if statusWriteRefused(err) {
+		return
+	}
+	r.emittedStore().wrote(key, a.UID, "")
+}
+
+// statusWriteRefused reports whether err is the API server's answer
+// that it did not perform the write.
+func statusWriteRefused(err error) bool {
+	var answered apierrors.APIStatus
+	if !errors.As(err, &answered) {
+		return false
+	}
+	code := answered.Status().Code
+	return code >= 400 && code < 500 && code != http.StatusRequestTimeout
+}
+
+// emittedHashes is the per-process record behind emittedBefore and
+// lastPools. It is lost on restart by design.
 type emittedHashes struct {
 	mu sync.Mutex
-	m  map[types.NamespacedName]string
+	m  map[types.NamespacedName]emission
 }
 
-func (e *emittedHashes) record(key types.NamespacedName, hash string) {
+// entry returns the record for key if it is about uid, and a fresh one
+// for uid otherwise. The caller holds the lock.
+func (e *emittedHashes) entry(key types.NamespacedName, uid types.UID) emission {
+	if cur, ok := e.m[key]; ok && cur.uid == uid {
+		return cur
+	}
+	return emission{uid: uid}
+}
+
+// record notes that the document with this input hash was written to
+// the status of the AIBOM object uid, with every sink delivered.
+func (e *emittedHashes) record(key types.NamespacedName, uid types.UID, hash string) {
 	e.mu.Lock()
-	e.m[key] = hash
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	cur := e.entry(key, uid)
+	cur.hash = hash
+	cur.owed, cur.owedHash, cur.owedFor = nil, "", ""
+	e.m[key] = cur
 }
 
+// wrote notes that a status write for the AIBOM object uid succeeded,
+// leaving the object at version, or may have (version empty); see
+// noteStatusWrite.
+func (e *emittedHashes) wrote(key types.NamespacedName, uid types.UID, version string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur := e.entry(key, uid)
+	cur.writtenAt, cur.writtenVersion = time.Now(), version
+	e.m[key] = cur
+}
+
+// wroteWithin reports whether a copy of the AIBOM object uid at version
+// may be older than a status write this process made no longer than d
+// ago. A copy at the very version that write produced is not.
+func (e *emittedHashes) wroteWithin(key types.NamespacedName, uid types.UID, version string, d time.Duration) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur, ok := e.m[key]
+	if !ok || cur.uid != uid || cur.writtenAt.IsZero() || time.Since(cur.writtenAt) >= d {
+		return false
+	}
+	return cur.writtenVersion == "" || cur.writtenVersion != version
+}
+
+// accepted notes a document every sink accepted for the AIBOM object
+// uid, before its status write is attempted: its routing facts, and the
+// status that is owed for it.
+func (e *emittedHashes) accepted(key types.NamespacedName, uid, workload types.UID, pools []scraper.InferencePoolMembership, hash string, status *aibomv1beta1.AIBOMStatus) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur := e.entry(key, uid)
+	cur.pools = append([]scraper.InferencePoolMembership(nil), pools...)
+	cur.accepted = true
+	cur.owed, cur.owedHash, cur.owedFor = status.DeepCopy(), hash, workload
+	e.m[key] = cur
+}
+
+// settle drops the status owed for key, if any: it has been read back
+// from the object, or the object is gone.
+func (e *emittedHashes) settle(key types.NamespacedName) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if cur, ok := e.m[key]; ok && cur.owed != nil {
+		cur.owed, cur.owedHash, cur.owedFor = nil, "", ""
+		e.m[key] = cur
+	}
+}
+
+// pendingFor returns the status owed to the AIBOM object uid for the
+// document built from this input hash for this workload object, if
+// every sink accepted that document and its status write has not
+// succeeded.
+func (e *emittedHashes) pendingFor(key types.NamespacedName, uid, workload types.UID, hash string) (*aibomv1beta1.AIBOMStatus, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur, ok := e.m[key]
+	if !ok || cur.uid != uid || cur.owed == nil || cur.owedFor != workload || hash == "" || cur.owedHash != hash {
+		return nil, false
+	}
+	return cur.owed.DeepCopy(), true
+}
+
+// unconfirm drops the input hash and keeps the routing facts: the
+// document must be emitted again (a sink failed, or it was truncated).
+// The routing facts of the last accepted document are kept.
+func (e *emittedHashes) unconfirm(key types.NamespacedName) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if cur, ok := e.m[key]; ok {
+		cur.hash = ""
+		e.m[key] = cur
+	}
+}
+
+// forget drops everything recorded for a deleted AIBOM.
 func (e *emittedHashes) forget(key types.NamespacedName) {
 	e.mu.Lock()
 	delete(e.m, key)
 	e.mu.Unlock()
 }
 
-func (e *emittedHashes) is(key types.NamespacedName, hash string) bool {
+func (e *emittedHashes) is(key types.NamespacedName, uid types.UID, hash string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.m[key] == hash
+	cur, ok := e.m[key]
+	return ok && cur.uid == uid && cur.hash == hash
+}
+
+// lastPools returns the routing facts of the last document every sink
+// accepted for the AIBOM object uid, if there is one.
+func (e *emittedHashes) lastPools(key types.NamespacedName, uid types.UID) ([]scraper.InferencePoolMembership, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur, ok := e.m[key]
+	if !ok || cur.uid != uid || !cur.accepted {
+		return nil, false
+	}
+	return append([]scraper.InferencePoolMembership(nil), cur.pools...), true
+}
+
+// emittedStores holds every reconciler's record, so the one place that
+// sees an AIBOM garbage-collected with its workload
+// (AIBOMInfoGCReconciler) can release what was kept for it. The
+// workload reconcilers never see that deletion: their reconcile returns
+// on the missing workload before any hook.
+var emittedStores sync.Map
+
+// forgetEmitted drops what every reconciler kept for a deleted AIBOM.
+func forgetEmitted(key types.NamespacedName) {
+	emittedStores.Range(func(store, _ any) bool {
+		store.(*emittedHashes).forget(key)
+		return true
+	})
 }
 
 // emittedInitMu guards the lazy creation of WorkloadReconciler.emitted.
@@ -654,7 +944,8 @@ func (r *WorkloadReconciler) emittedStore() *emittedHashes {
 	emittedInitMu.Lock()
 	defer emittedInitMu.Unlock()
 	if r.emitted == nil {
-		r.emitted = &emittedHashes{m: map[types.NamespacedName]string{}}
+		r.emitted = &emittedHashes{m: map[types.NamespacedName]emission{}}
+		emittedStores.Store(r.emitted, struct{}{})
 	}
 	return r.emitted
 }
@@ -800,7 +1091,9 @@ func (r *WorkloadReconciler) persistFailureStatus(ctx context.Context, req Workl
 		Message:            message,
 		ObservedGeneration: req.Generation,
 	})
-	if err := r.Status().Update(ctx, &existing); err != nil && !apierrors.IsConflict(err) {
+	err := r.Status().Update(ctx, &existing)
+	r.noteStatusWrite(client.ObjectKeyFromObject(&existing), &existing, err)
+	if err != nil && !apierrors.IsConflict(err) {
 		r.recordStatusPersistFailure(&existing, req, err)
 		logger.V(1).Info("failure-status write failed", "error", err.Error())
 	}
@@ -950,6 +1243,7 @@ func (r *WorkloadReconciler) deleteWorkloadAIBOM(ctx context.Context, req Worklo
 	aibom := &aibomv1beta1.AIBOM{}
 	err := r.Get(ctx, types.NamespacedName{Name: req.AIBOMName, Namespace: req.Workload.Namespace}, aibom)
 	if apierrors.IsNotFound(err) {
+		r.emittedStore().forget(types.NamespacedName{Name: req.AIBOMName, Namespace: req.Workload.Namespace})
 		return nil
 	}
 	if err != nil {

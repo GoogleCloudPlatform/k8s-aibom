@@ -138,7 +138,9 @@ type InferencePoolView struct {
 	listed  bool
 	failing bool
 	removed bool
-	pools   map[string]map[string]poolEntry // namespace -> name -> entry
+	// notInstalled: discovery read the CRD and found none (confirmAbsent).
+	notInstalled bool
+	pools        map[string]map[string]poolEntry // namespace -> name -> entry
 
 	pend struct {
 		sync.Mutex
@@ -184,7 +186,7 @@ func (v *InferencePoolView) NeedLeaderElection() bool { return true }
 // Watch returns the auxiliary discovery candidate that runs the pool
 // list/watch while the CRD is Ready.
 func (v *InferencePoolView) Watch() ThirdPartyWatch {
-	return ThirdPartyWatch{Name: inferencePoolName, GVK: InferencePoolGVK, CRD: InferencePoolCRD, Run: v.run, OnRemoved: v.confirmRemoved}
+	return ThirdPartyWatch{Name: inferencePoolName, GVK: InferencePoolGVK, CRD: InferencePoolCRD, Run: v.run, OnRemoved: v.confirmRemoved, OnAbsent: v.noteCRDRead}
 }
 
 // Lookup returns the pools in ns whose selector matches at least one of
@@ -317,7 +319,7 @@ func (v *InferencePoolView) run(ctx context.Context, recheck func()) {
 func (v *InferencePoolView) begin() {
 	v.mu.Lock()
 	wasRemoved := v.stateLocked() == PoolViewRemoved
-	v.running, v.listed, v.failing, v.removed, v.pools = true, false, false, false, nil
+	v.running, v.listed, v.failing, v.removed, v.notInstalled, v.pools = true, false, false, false, false, nil
 	v.mu.Unlock()
 	if wasRemoved {
 		// The CRD is back: summaries recorded "known" (no pools) from the
@@ -346,6 +348,37 @@ func (v *InferencePoolView) confirmRemoved() {
 	v.removed = true
 	v.mu.Unlock()
 	v.request("")
+}
+
+// noteCRDRead records the outcome of a discovery read of the CRD.
+// absent (the read found none) is the only evidence that an inactive
+// view means "no InferencePool kind in this cluster" rather than "not
+// started yet" or "not readable". Any other outcome withdraws it: the
+// CRD exists, or the read failed and the earlier answer may be out of
+// date. A new watch clears it too.
+func (v *InferencePoolView) noteCRDRead(absent bool) {
+	v.mu.Lock()
+	first := absent && !v.notInstalled && !v.running
+	v.notInstalled = absent && !v.running
+	v.mu.Unlock()
+	if first {
+		// Reconciles deferred for want of this evidence can proceed.
+		v.request("")
+	}
+}
+
+// confirmAbsent records a discovery read that found no CRD.
+func (v *InferencePoolView) confirmAbsent() { v.noteCRDRead(true) }
+
+// absent reports whether the view is inactive because discovery found
+// no InferencePool CRD.
+func (v *InferencePoolView) absent() bool {
+	if v == nil {
+		return false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.notInstalled && !v.running
 }
 
 // failed records a list/watch failure: the view is unsynced until the
@@ -737,6 +770,12 @@ func documentSHA(a *aibomv1beta1.AIBOM) string {
 // update is deferred rather than risk removing published facts; it
 // proceeds once the view is readable again.
 //
+// An AIBOM whose status holds no document is a separate case: the facts
+// are those of the last document this process built for that object, if
+// it built one. Otherwise the status is written without pool facts when
+// no pool watch runs at all, and the update waits when the watch is
+// only failing.
+//
 // lookup is the summary's InferencePoolLookup state for these facts
 // (Part 2b): "known" when they were established from a usable view or a
 // confirmed CRD removal, "unavailable" when they are kept from the
@@ -755,6 +794,25 @@ func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, in
 	const unavailable = aibomv1beta1.InferencePoolLookupUnavailable
 	if existing == nil {
 		return nil, unavailable, false, nil
+	}
+	if !documentInStatus(existing) {
+		// No document in the status: its first write failed or never
+		// ran, or this is a cached copy from before the write. That
+		// says nothing about what the sinks received. What this process
+		// last built for this object does.
+		if prev, ok := r.emittedStore().lastPools(client.ObjectKeyFromObject(existing), existing.UID); ok {
+			return prev, unavailable, false, nil
+		}
+		// No record: another process created the AIBOM, or this one
+		// restarted. When discovery has read the InferencePool CRD and
+		// found none, there are no pool facts a document could lose, so
+		// the status is written. Anything less is not absence: a watch
+		// that has not started, a CRD read that timed out, a CRD that is
+		// not servable, a watch that is failing or not yet synced. Wait.
+		if r.Pools.absent() {
+			return nil, unavailable, false, nil
+		}
+		return nil, unavailable, true, nil
 	}
 	if prev, ok := publishedInferencePools(existing); ok {
 		return prev, unavailable, false, nil
@@ -780,6 +838,12 @@ func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, in
 		return nil, unavailable, false, nil
 	}
 	return nil, unavailable, true, nil
+}
+
+// documentInStatus reports whether a document was ever recorded in the
+// AIBOM's status. A status with only conditions, or none, has not.
+func documentInStatus(a *aibomv1beta1.AIBOM) bool {
+	return a.Status.BOMDocument != nil || a.Status.BOMHash != "" || a.Status.InputHash != ""
 }
 
 // publishedInferencePools reads the routing facts of the AIBOM's
