@@ -36,7 +36,7 @@ Agent workloads (unlike inference workloads) usually do not bundle local model w
 An API key alone does not categorize a workload as `agent`: that takes a framework image (e.g., Langflow) or a framework environment signature (e.g., `LANGCHAIN_TRACING_V2`). A workload with only an API key keeps the category another scraper gives it, `inference` by default.
 
 ## Training Dataset Heuristics
-**Rule.** For Training and Evaluation jobs, the `TrainingSpecScraper` inspects `volumeMounts` mapped to traditional data directories (like `/data` or named `dataset`). It exposes these as `data` components in the BOM, allowing compliance teams to trace exactly which storage volumes a model was trained on.
+**Rule.** For Training and Evaluation jobs, the `TrainingSpecScraper` inspects `volumeMounts` mapped to traditional data directories (like `/data` or named `dataset`). It exposes these as `data` components in the BOM, allowing compliance teams to trace exactly which storage volumes a model was trained on. Each component records the kind of storage behind the mount (`k8s-aibom:volume:source`) and, when it has one, its name (`k8s-aibom:volume:sourceName`), such as the PVC claim name. For a CSI volume that is the driver; volume attributes are not read.
 
 ## Image digest resolution
 

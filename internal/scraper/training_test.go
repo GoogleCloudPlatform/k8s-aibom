@@ -246,6 +246,72 @@ func TestTrainingSpecScraper_CronJob(t *testing.T) {
 // have one it knows. Any other object type is an error, as in eval.spec,
 // agent.spec and vectordb.spec, rather than a scrape of the workload's
 // pods with locators that name no field of the object.
+// A dataset mount names the storage behind it, so two jobs that mount
+// different claims at /data can be told apart. Training and evaluation
+// jobs share the extraction.
+func TestDatasetMounts_VolumeSource(t *testing.T) {
+	cases := []struct {
+		name               string
+		volumes            []corev1.Volume
+		wantKind, wantName string
+	}{
+		{"pvc", []corev1.Volume{{Name: "dataset", VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "imagenet-2012"}}}},
+			"persistentVolumeClaim", "imagenet-2012"},
+		{"nfs", []corev1.Volume{{Name: "dataset", VolumeSource: corev1.VolumeSource{
+			NFS: &corev1.NFSVolumeSource{Server: "nfs.example", Path: "/corpus"}}}},
+			"nfs", "nfs.example:/corpus"},
+		{"csi records the driver", []corev1.Volume{{Name: "dataset", VolumeSource: corev1.VolumeSource{
+			CSI: &corev1.CSIVolumeSource{Driver: "gcsfuse.csi.storage.gke.io"}}}},
+			"csi", "gcsfuse.csi.storage.gke.io"},
+		{"image", []corev1.Volume{{Name: "dataset", VolumeSource: corev1.VolumeSource{
+			Image: &corev1.ImageVolumeSource{Reference: "registry.example/data:v1"}}}},
+			"image", "registry.example/data:v1"},
+		// These sources have no name of their own.
+		{"emptyDir", []corev1.Volume{{Name: "dataset", VolumeSource: corev1.VolumeSource{
+			EmptyDir: &corev1.EmptyDirVolumeSource{}}}}, "emptyDir", ""},
+		{"image without a reference", []corev1.Volume{{Name: "dataset", VolumeSource: corev1.VolumeSource{
+			Image: &corev1.ImageVolumeSource{}}}}, "image", ""},
+		{"source kind not read", []corev1.Volume{{Name: "dataset", VolumeSource: corev1.VolumeSource{
+			Ephemeral: &corev1.EphemeralVolumeSource{}}}}, "other", ""},
+		{"volume not declared", nil, "unknown", ""},
+	}
+	for _, tc := range cases {
+		for _, image := range []string{"pytorch/pytorch:2.1.0", "eleutherai/lm-eval:v0.4.0"} {
+			t.Run(tc.name+"/"+image, func(t *testing.T) {
+				job := &batchv1.Job{Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Name: "main", Image: image,
+						VolumeMounts: []corev1.VolumeMount{{Name: "dataset", MountPath: "/data"}},
+					}},
+					Volumes: tc.volumes,
+				}}}}
+				got, err := NewMultiScraper(NewTrainingSpecScraper(), NewEvalSpecScraper()).Scrape(context.Background(),
+					Workload{Kind: WorkloadKind{Group: "batch", Version: "v1", Kind: "Job"}, Object: job}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var data []Component
+				for _, c := range got.Components {
+					if c.Type == ComponentData {
+						data = append(data, c)
+					}
+				}
+				if len(data) != 1 || data[0].Name != "dataset" || data[0].Properties["dataset.path"] != "/data" {
+					t.Fatalf("data components = %+v, want one named dataset at /data", data)
+				}
+				if kind := data[0].Properties["volume.source"]; kind != tc.wantKind {
+					t.Errorf("volume.source = %q, want %q", kind, tc.wantKind)
+				}
+				name, present := data[0].Properties["volume.sourceName"]
+				if name != tc.wantName || present != (tc.wantName != "") {
+					t.Errorf("volume.sourceName = %q (present %v), want %q", name, present, tc.wantName)
+				}
+			})
+		}
+	}
+}
+
 func TestTrainingSpecScraper_UnsupportedObject(t *testing.T) {
 	pod := corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{
 		Name:  "trainer",

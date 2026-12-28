@@ -140,7 +140,7 @@ func (s *TrainingSpecScraper) scrapePodTemplate(inputs *BOMInputs, template *cor
 			}
 		}
 		// Map Volume Mounts as training datasets (simplified logic)
-		inputs.Components = append(inputs.Components, datasetMountComponents(c, i, specLocator)...)
+		inputs.Components = append(inputs.Components, datasetMountComponents(c, template.Spec.Volumes, i, specLocator)...)
 	}
 
 	if isTraining {
@@ -158,13 +158,29 @@ func (s *TrainingSpecScraper) scrapePodTemplate(inputs *BOMInputs, template *cor
 // datasetMountComponents returns a data component for each of c's volume
 // mounts that looks like a dataset: a mount named "dataset" or
 // "training-data", or one mounted at /data. specLocator is the path of
-// the pod spec in the workload object. Training and evaluation jobs both
+// the pod spec in the workload object, and volumes are that pod spec's
+// volumes, from which each component records the storage behind the
+// mount: its kind and, when it has one, its name (a PVC's claim name, an
+// NFS export, a CSI driver). Training and evaluation jobs both
 // read their datasets this way (docs/scraper-heuristics.md, "Training
 // Dataset Heuristics").
-func datasetMountComponents(c corev1.Container, idx int, specLocator string) []Component {
+func datasetMountComponents(c corev1.Container, volumes []corev1.Volume, idx int, specLocator string) []Component {
 	var out []Component
 	for _, vm := range c.VolumeMounts {
 		if vm.Name == "dataset" || vm.Name == "training-data" || vm.MountPath == "/data" {
+			sourceName, sourceKind := lookupVolumeSource(vm.Name, volumes)
+			props := map[string]string{
+				"dataset.path":  vm.MountPath,
+				"volume.source": sourceKind,
+			}
+			switch {
+			case sourceKind == "emptyDir", sourceKind == "other", sourceKind == "unknown",
+				sourceKind == "image" && sourceName == vm.Name:
+				// The source has no name: lookupVolumeSource returned
+				// the volume's own, which is already the component's.
+			default:
+				props["volume.sourceName"] = TruncateString(sourceName, MaxComponentNameLength)
+			}
 			out = append(out, Component{
 				Type:       ComponentData,
 				Name:       vm.Name,
@@ -173,9 +189,7 @@ func datasetMountComponents(c corev1.Container, idx int, specLocator string) []C
 					Source:  SourceVolumeSource,
 					Locator: fmt.Sprintf("%s.containers[%d].volumeMounts[%s]", specLocator, idx, vm.Name),
 				},
-				Properties: map[string]string{
-					"dataset.path": vm.MountPath,
-				},
+				Properties: props,
 			})
 		}
 	}

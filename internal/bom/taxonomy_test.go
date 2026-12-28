@@ -41,6 +41,7 @@ func TestPropertyName(t *testing.T) {
 		"image.reference":                "k8s-aibom:image:reference",
 		"container.init":                 "k8s-aibom:container:init",
 		"volume.mountPath":               "k8s-aibom:volume:mountPath",
+		"volume.sourceName":              "k8s-aibom:volume:sourceName",
 		"dataset.path":                   "k8s-aibom:dataset:path",
 		"dependency.type":                "k8s-aibom:dependency:type",
 		"model.revision":                 "k8s-aibom:model:revision",
