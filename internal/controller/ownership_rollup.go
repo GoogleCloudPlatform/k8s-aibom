@@ -296,11 +296,13 @@ func (r *WorkloadReconciler) rootDescendants(ctx context.Context, root client.Ob
 	} else {
 		logger.V(1).Info("rollup: list jobs failed", "err", err.Error())
 	}
-	// LeaderWorkerSets can be intermediates too (NIMService → LWS →
-	// StatefulSet, DGD → DCD → LWS); list them when the kind is tracked.
+	// LeaderWorkerSets and DisaggregatedSets can be intermediates too
+	// (NIMService → LWS → StatefulSet, LLMInferenceService →
+	// DisaggregatedSet → LWS → StatefulSet); list them when tracked.
 	lwsGVK := schema.GroupVersionKind{Group: "leaderworkerset.x-k8s.io", Version: "v1", Kind: "LeaderWorkerSet"}
-	for _, gvk := range append([]schema.GroupVersionKind{lwsGVK}, intermediateKinds...) {
-		if gvk == lwsGVK && !r.Tracked.Has(gvk.GroupKind()) {
+	dsetGVK := schema.GroupVersionKind{Group: "disaggregatedset.x-k8s.io", Version: "v1", Kind: "DisaggregatedSet"}
+	for _, gvk := range append([]schema.GroupVersionKind{lwsGVK, dsetGVK}, intermediateKinds...) {
+		if (gvk == lwsGVK || gvk == dsetGVK) && !r.Tracked.Has(gvk.GroupKind()) {
 			continue
 		}
 		list := &unstructured.UnstructuredList{}
