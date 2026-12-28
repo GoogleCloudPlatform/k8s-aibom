@@ -620,37 +620,43 @@ func argModels(args []string, env []corev1.EnvVar, containerName, locatorBase st
 // OpenAI-compatible API publish the model under, when set.
 const servedModelNameFlag = "--served-model-name"
 
-// servedModelName returns the first value of --served-model-name in args
-// (vLLM accepts several; the first is the one its metrics carry), after
-// $(VAR) expansion against env, or "" when the flag is absent, empty,
-// or references a variable the spec does not state.
+// servedModelName returns the first value of the last --served-model-name
+// in args (vLLM accepts several; the first is the one its metrics carry),
+// after $(VAR) expansion against env, or "" when the flag is absent, or
+// its last occurrence is empty or references a variable the spec does not
+// state. vLLM reads underscores in the flag name as hyphens
+// (--served_model_name) and keeps the last occurrence of a repeated flag.
 func servedModelName(args []string, env []corev1.EnvVar) string {
 	expanded := expandArgs(args, env)
 	xs, unresolved := expanded.args, expanded.unresolved
+	name := ""
 	for i := 0; i < len(xs); i++ {
-		arg := xs[i]
-		if strings.HasPrefix(arg, servedModelNameFlag+"=") {
+		flag, value, joined := strings.Cut(xs[i], "=")
+		if !strings.HasPrefix(flag, "--") || strings.ReplaceAll(flag, "_", "-") != servedModelNameFlag {
+			continue
+		}
+		// A later occurrence replaces whatever an earlier one named.
+		name = ""
+		if joined {
 			if unresolved[i] {
-				return ""
+				continue
 			}
 			// vLLM accepts several names after the flag; the first is the
 			// one its metrics carry. A value that is empty or only
 			// whitespace names nothing.
-			fields := strings.Fields(strings.TrimPrefix(arg, servedModelNameFlag+"="))
-			if len(fields) == 0 {
-				return ""
+			if fields := strings.Fields(value); len(fields) > 0 {
+				name = TruncateString(fields[0], MaxComponentNameLength)
 			}
-			return TruncateString(fields[0], MaxComponentNameLength)
+			continue
 		}
-		if arg == servedModelNameFlag && i+1 < len(xs) {
+		if i+1 < len(xs) {
 			v := strings.TrimSpace(xs[i+1])
-			if v == "" || strings.HasPrefix(v, "--") || unresolved[i+1] {
-				return ""
+			if v != "" && !strings.HasPrefix(v, "--") && !unresolved[i+1] {
+				name = TruncateString(strings.Fields(v)[0], MaxComponentNameLength)
 			}
-			return TruncateString(strings.Fields(v)[0], MaxComponentNameLength)
 		}
 	}
-	return ""
+	return name
 }
 
 // applyServedModelName records the alias on every ML-model component in

@@ -180,6 +180,18 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- **The served model name is the one vLLM uses when the flag is repeated
+  or spelled with underscores.** The inference scraper took the first
+  `--served-model-name` in a container's args, but vLLM keeps the last
+  one, and it ignored `--served_model_name`, which vLLM reads as the
+  same flag. `k8s-aibom:identity:servedModelName`,
+  `status.summary.models[].servedName` and the `served_model` label of
+  `aibom_workload_info` and `aibom_pod_info` named an alias vLLM does not
+  publish, or none at all, so the per-model join against vLLM's
+  `model_name` missed. They now read the flag as vLLM does, as the KubeAI
+  lens already did. Args with a single `--served-model-name` are
+  unchanged.
+
 - **Runtime version is recorded for post-releases, release candidates and
   multi-part variant tags.** The version check accepted at most three
   numbers and one `-` suffix, so tags such as `v0.8.5.post1`,

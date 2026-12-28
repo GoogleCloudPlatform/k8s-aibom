@@ -46,6 +46,13 @@ func TestServedModelName(t *testing.T) {
 		{"env reference expanded", []string{"--served-model-name", "$(ALIAS)"}, "qwen-small"},
 		{"unresolved env reference names nothing", []string{"--served-model-name", "$(MISSING)"}, ""},
 		{"escaped reference is literal", []string{"--served-model-name", "$$(ALIAS)"}, "$(ALIAS)"},
+		// vLLM keeps the last occurrence of a repeated flag and reads
+		// underscores in the flag name as hyphens.
+		{"repeated flag, last wins", []string{"--model", "Qwen/Qwen3-0.6B", "--served-model-name", "qwen", "--served-model-name", "qwen-prod"}, "qwen-prod"},
+		{"repeated flag in both forms, last wins", []string{"--served-model-name=qwen", "--served-model-name", "qwen-prod"}, "qwen-prod"},
+		{"last occurrence unresolved names nothing", []string{"--served-model-name", "qwen", "--served-model-name", "$(MISSING)"}, ""},
+		{"underscore spelling", []string{"--served_model_name", "qwen"}, "qwen"},
+		{"underscore spelling joined", []string{"--served_model_name=qwen"}, "qwen"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
