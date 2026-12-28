@@ -799,8 +799,8 @@ func (r *WorkloadReconciler) inferencePoolFacts(req WorkloadReconcileRequest, in
 		// No document in the status: its first write failed or never
 		// ran, or this is a cached copy from before the write. That
 		// says nothing about what the sinks received. What this process
-		// last built for this object does.
-		if prev, ok := r.emittedStore().lastPools(client.ObjectKeyFromObject(existing), existing.UID); ok {
+		// last delivered for this object, about this workload, does.
+		if prev, ok := r.emittedStore().lastPools(client.ObjectKeyFromObject(existing), existing.UID, req.Workload.UID); ok {
 			return prev, unavailable, false, nil
 		}
 		// No record: another process created the AIBOM, or this one

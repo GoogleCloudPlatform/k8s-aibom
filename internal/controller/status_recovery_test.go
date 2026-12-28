@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	aibomv1beta1 "github.com/GoogleCloudPlatform/k8s-aibom/api/v1beta1"
 	"github.com/GoogleCloudPlatform/k8s-aibom/internal/bom"
@@ -729,9 +730,31 @@ func TestStatusRecovery_ReplacedAIBOM(t *testing.T) {
 	})
 }
 
+// The bound of the bootstrap wait is one minute, exactly. The durations
+// are written out here, not derived from the constant, so a change of
+// the bound fails the test.
+func TestStatusRecovery_BootstrapWindowIsOneMinute(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		age  time.Duration
+		want bool
+	}{
+		{0, true},
+		{59*time.Second + 999*time.Millisecond, true},
+		{60 * time.Second, false},
+		{61 * time.Second, false},
+		{-time.Hour, true}, // a creation time in the future: still waited for
+	} {
+		if got := inBootstrapWindow(now.Add(-tc.age), now); got != tc.want {
+			t.Errorf("AIBOM aged %v: in the window = %v, want %v", tc.age, got, tc.want)
+		}
+	}
+}
+
 // The wait for a status write that may still be in flight is bounded by
-// the AIBOM's age: one minute. The ages are written out here, not
-// derived from the constant, so a change of the bound fails the test.
+// the AIBOM's age. Creation times are stored in whole seconds, so the
+// ages here keep well clear of the bound; the bound itself is tested
+// above.
 func TestStatusRecovery_BootstrapWaitIsBounded(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -739,8 +762,8 @@ func TestStatusRecovery_BootstrapWaitIsBounded(t *testing.T) {
 		wantWrite bool
 	}{
 		{"10 seconds old: wait", 10 * time.Second, false},
-		{"59 seconds old: wait", 59 * time.Second, false},
-		{"61 seconds old: write", 61 * time.Second, true},
+		{"45 seconds old: wait", 45 * time.Second, false},
+		{"75 seconds old: write", 75 * time.Second, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRecoveryEnv(t)
@@ -1043,7 +1066,8 @@ func TestStatusRecovery_OwedStatusIsReleasedWithTheAIBOM(t *testing.T) {
 		e := newRecoveryEnv(t)
 		r := e.reconciler(servingView(t))
 		e.refuseFirstWrite(r)
-		if err := e.c.Delete(ctx, e.aibom()); err != nil {
+		gone := e.aibom()
+		if err := e.c.Delete(ctx, gone); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.c.Delete(ctx, e.dep); err != nil {
@@ -1054,9 +1078,9 @@ func TestStatusRecovery_OwedStatusIsReleasedWithTheAIBOM(t *testing.T) {
 		if !e.owed(r) {
 			t.Fatal("setup: the workload reconcile has no hook for a deleted workload")
 		}
-		gc := &AIBOMInfoGCReconciler{Client: e.c}
-		if _, err := gc.Reconcile(ctx, ctrl.Request{NamespacedName: e.key}); err != nil {
-			t.Fatal(err)
+		// The AIBOM delete watch sees the object go.
+		if !observeAIBOMDelete(event.DeleteEvent{Object: gone}) {
+			t.Fatal("the delete event must still reach the reconciler that forgets the metric series")
 		}
 		store := r.emittedStore()
 		store.mu.Lock()
@@ -1066,18 +1090,119 @@ func TestStatusRecovery_OwedStatusIsReleasedWithTheAIBOM(t *testing.T) {
 			t.Fatal("the record of a garbage-collected AIBOM is still kept")
 		}
 	})
-	t.Run("AIBOM still there: nothing released", func(t *testing.T) {
+	// The delete event for an AIBOM is handled after another AIBOM of
+	// the same name was created and its document delivered. The record
+	// is about the new object and stays: the status owed to it is
+	// written without a second delivery.
+	t.Run("late delete event of the previous AIBOM", func(t *testing.T) {
 		e := newRecoveryEnv(t)
 		r := e.reconciler(servingView(t))
-		e.refuseFirstWrite(r)
-		gc := &AIBOMInfoGCReconciler{Client: e.c}
-		if _, err := gc.Reconcile(ctx, ctrl.Request{NamespacedName: e.key}); err != nil {
+		e.reconcile(r)
+		first := e.aibom()
+		if err := e.c.Delete(ctx, first); err != nil {
 			t.Fatal(err)
 		}
+		e.uid = "second"
+		e.failStatus = errRefused
+		if _, err := r.Reconcile(ctx, e.req); !errors.Is(err, errRefused) {
+			t.Fatalf("reconcile that recreates the AIBOM: %v", err)
+		}
+		e.failStatus = nil
+		if a := e.aibom(); a.UID != "second" || !e.owed(r) {
+			t.Fatalf("setup: want the recreated AIBOM %q with a status owed", a.UID)
+		}
+
+		observeAIBOMDelete(event.DeleteEvent{Object: first})
 		if !e.owed(r) {
-			t.Fatal("a delete event that raced a recreate must not release a live record")
+			t.Fatal("the delete event of the previous AIBOM released the record of its replacement")
+		}
+		e.reconcile(r)
+		if n := len(e.emittedPools()); n != 2 {
+			t.Fatalf("%d deliveries, want one per AIBOM object", n)
+		}
+		if !documentInStatus(e.aibom()) {
+			t.Fatal("the status owed to the replacement was not written")
 		}
 	})
+	// The AIBOM is deleted while its first status write is on the way:
+	// the write is answered with "not found" after every delete event
+	// has been handled. Nothing else will release the record.
+	t.Run("status write finds the AIBOM gone", func(t *testing.T) {
+		e := newRecoveryEnv(t)
+		r := e.reconciler(servingView(t))
+		e.failStatus = apierrors.NewNotFound(schema.GroupResource{Resource: "aiboms"}, e.key.Name)
+		if _, err := r.Reconcile(ctx, e.req); !apierrors.IsNotFound(err) {
+			t.Fatalf("reconcile: %v, want the not-found answer of the status write", err)
+		}
+		store := r.emittedStore()
+		store.mu.Lock()
+		_, kept := store.m[e.key]
+		store.mu.Unlock()
+		if kept {
+			t.Fatal("a record is kept for an AIBOM the API server says does not exist")
+		}
+	})
+}
+
+// A Deployment is replaced under the same name by one whose pod template
+// matches no pool, before the AIBOM is garbage-collected. The AIBOM is
+// the same object, but the pool facts kept for it are those of the old
+// Deployment: they are not attributed to the new one. With the pool view
+// unavailable nothing is known about the new workload, and the update
+// waits; with a readable view it gets its own answer.
+func TestStatusRecovery_PoolFactsAreNotInheritedByAReplacedWorkload(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		loseWatch bool
+	}{
+		{"pool view unavailable: wait", true},
+		{"pool view readable: no pool", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newRecoveryEnv(t)
+			view := servingView(t)
+			r := e.reconciler(view)
+			e.failStatus = apierrors.NewForbidden(schema.GroupResource{Resource: "aiboms"}, e.key.Name, errors.New("rbac"))
+			if _, err := r.Reconcile(ctx, e.req); !apierrors.IsForbidden(err) {
+				t.Fatalf("first reconcile: %v", err)
+			}
+			e.failStatus = nil
+
+			if err := e.c.Delete(ctx, e.dep); err != nil {
+				t.Fatal(err)
+			}
+			next := e.dep.DeepCopy()
+			next.ResourceVersion, next.UID = "", "uid-app-recreated"
+			next.Spec.Template.Labels = map[string]string{"app": "different"}
+			if err := e.c.Create(ctx, next); err != nil {
+				t.Fatal(err)
+			}
+			e.dep = next
+			if tc.loseWatch {
+				losePoolWatch(view)
+			}
+
+			res := e.reconcile(r)
+			got := e.emittedPools()
+			a := e.aibom()
+			if tc.loseWatch {
+				if len(got) != 1 || documentInStatus(a) {
+					t.Fatalf("deliveries %v, status %v: the old Deployment's pool was attributed to the new one", got, documentInStatus(a))
+				}
+				if res.RequeueAfter != InferencePoolDeferRequeue {
+					t.Errorf("the deferral must carry its own requeue: %+v", res)
+				}
+				return
+			}
+			if len(got) != 2 || len(got[1]) != 0 {
+				t.Fatalf("deliveries %v, want a document for the new Deployment without the pool", got)
+			}
+			if owner := metav1.GetControllerOf(a); owner == nil || owner.UID != "uid-app-recreated" {
+				t.Errorf("owner: %+v, want the new Deployment", owner)
+			}
+		})
+	}
 }
 
 // The repaired status takes part in everything a normally written one

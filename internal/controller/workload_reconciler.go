@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"crypto/sha256"
 	"encoding/hex"
@@ -553,7 +554,7 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 		// See TestIntegration_KubeAIReconcileFailuresAndRestart, subtest
 		// "replacement retries after owner update".
 		if existing.Status.LastReconciled == nil && req.Workload.Kind != scraper.KubeAIModelKind &&
-			time.Since(existing.CreationTimestamp.Time) < bootstrapRaceWindow {
+			inBootstrapWindow(existing.CreationTimestamp.Time, time.Now()) {
 			logger.V(1).Info("AIBOM Status not yet populated by prior reconcile, deferring briefly",
 				"workload_namespace", req.Workload.Namespace,
 				"workload_name", req.Workload.Name,
@@ -742,6 +743,11 @@ type emission struct {
 	// succeeded. accepted is false until there is one.
 	pools    []scraper.InferencePoolMembership
 	accepted bool
+	// acceptedFor is the UID of the workload object that document
+	// describes. The facts are those of that workload's pod template:
+	// they say nothing about a workload that replaced it under the
+	// same name and inherited the AIBOM.
+	acceptedFor types.UID
 	// owed is the status of that document while its status write has
 	// not succeeded, with the input hash it was built from; nil once
 	// the status is written.
@@ -768,31 +774,38 @@ var errAIBOMReplaced = errors.New("AIBOM replaced during the reconcile")
 //
 //   - Acknowledged: the object now has a.ResourceVersion. A later read
 //     at that version is this write and nothing older.
-//   - Refused by the API server (a conflict, or any other 4xx answer):
-//     the object was not changed. Nothing is recorded.
-//   - Anything else (a timeout, a broken connection, a 5xx): it is not
-//     known whether the write landed. It counts as if it had, at a
-//     version this process never saw.
+//   - The object does not exist (404): it was deleted. What was kept for
+//     it is released; no later event is certain to do it.
+//   - Refused by the API server (any other 4xx answer except a conflict
+//     and a request timeout): the object was not changed. Nothing is
+//     recorded.
+//   - Anything else: it is not known whether a write landed, and it
+//     counts as if one had, at a version this process never saw. That
+//     includes a conflict: the client may retry a request whose first
+//     attempt was performed and whose answer was lost, and the retry
+//     then conflicts with the write it is retrying.
 func (r *WorkloadReconciler) noteStatusWrite(key types.NamespacedName, a *aibomv1beta1.AIBOM, err error) {
-	if err == nil {
+	switch {
+	case err == nil:
 		r.emittedStore().wrote(key, a.UID, a.ResourceVersion)
-		return
+	case apierrors.IsNotFound(err):
+		r.emittedStore().forgetObject(key, a.UID)
+	case statusWriteRefused(err):
+	default:
+		r.emittedStore().wrote(key, a.UID, "")
 	}
-	if statusWriteRefused(err) {
-		return
-	}
-	r.emittedStore().wrote(key, a.UID, "")
 }
 
 // statusWriteRefused reports whether err is the API server's answer
-// that it did not perform the write.
+// that it did not perform the write, in a form that leaves no doubt
+// about an earlier attempt of the same call.
 func statusWriteRefused(err error) bool {
 	var answered apierrors.APIStatus
 	if !errors.As(err, &answered) {
 		return false
 	}
 	code := answered.Status().Code
-	return code >= 400 && code < 500 && code != http.StatusRequestTimeout
+	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusConflict
 }
 
 // emittedHashes is the per-process record behind emittedBefore and
@@ -854,7 +867,7 @@ func (e *emittedHashes) accepted(key types.NamespacedName, uid, workload types.U
 	defer e.mu.Unlock()
 	cur := e.entry(key, uid)
 	cur.pools = append([]scraper.InferencePoolMembership(nil), pools...)
-	cur.accepted = true
+	cur.accepted, cur.acceptedFor = true, workload
 	cur.owed, cur.owedHash, cur.owedFor = status.DeepCopy(), hash, workload
 	e.m[key] = cur
 }
@@ -903,6 +916,17 @@ func (e *emittedHashes) forget(key types.NamespacedName) {
 	e.mu.Unlock()
 }
 
+// forgetObject drops what is recorded under key if it is about the
+// AIBOM object uid. A record about another object of the same name (one
+// created after uid was deleted) is left alone.
+func (e *emittedHashes) forgetObject(key types.NamespacedName, uid types.UID) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if cur, ok := e.m[key]; ok && cur.uid == uid {
+		delete(e.m, key)
+	}
+}
+
 func (e *emittedHashes) is(key types.NamespacedName, uid types.UID, hash string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -911,30 +935,47 @@ func (e *emittedHashes) is(key types.NamespacedName, uid types.UID, hash string)
 }
 
 // lastPools returns the routing facts of the last document every sink
-// accepted for the AIBOM object uid, if there is one.
-func (e *emittedHashes) lastPools(key types.NamespacedName, uid types.UID) ([]scraper.InferencePoolMembership, bool) {
+// accepted for the AIBOM object uid, if there is one and it described
+// this workload object.
+func (e *emittedHashes) lastPools(key types.NamespacedName, uid, workload types.UID) ([]scraper.InferencePoolMembership, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	cur, ok := e.m[key]
-	if !ok || cur.uid != uid || !cur.accepted {
+	if !ok || cur.uid != uid || !cur.accepted || cur.acceptedFor != workload {
 		return nil, false
 	}
 	return append([]scraper.InferencePoolMembership(nil), cur.pools...), true
 }
 
-// emittedStores holds every reconciler's record, so the one place that
+// emittedStores lists every reconciler's record, so the one place that
 // sees an AIBOM garbage-collected with its workload
 // (AIBOMInfoGCReconciler) can release what was kept for it. The
 // workload reconcilers never see that deletion: their reconcile returns
-// on the missing workload before any hook.
-var emittedStores sync.Map
+// on the missing workload before any hook. The list holds weak
+// pointers: a record lives exactly as long as its reconciler.
+var emittedStores struct {
+	sync.Mutex
+	all []weak.Pointer[emittedHashes]
+}
 
-// forgetEmitted drops what every reconciler kept for a deleted AIBOM.
-func forgetEmitted(key types.NamespacedName) {
-	emittedStores.Range(func(store, _ any) bool {
-		store.(*emittedHashes).forget(key)
-		return true
-	})
+// forgetEmitted drops what every reconciler kept for the deleted AIBOM
+// object uid, and nothing kept for another object of that name.
+func forgetEmitted(key types.NamespacedName, uid types.UID) {
+	emittedStores.Lock()
+	live := emittedStores.all[:0]
+	var stores []*emittedHashes
+	for _, w := range emittedStores.all {
+		if store := w.Value(); store != nil {
+			live = append(live, w)
+			stores = append(stores, store)
+		}
+	}
+	clear(emittedStores.all[len(live):])
+	emittedStores.all = live
+	emittedStores.Unlock()
+	for _, store := range stores {
+		store.forgetObject(key, uid)
+	}
 }
 
 // emittedInitMu guards the lazy creation of WorkloadReconciler.emitted.
@@ -945,7 +986,9 @@ func (r *WorkloadReconciler) emittedStore() *emittedHashes {
 	defer emittedInitMu.Unlock()
 	if r.emitted == nil {
 		r.emitted = &emittedHashes{m: map[types.NamespacedName]emission{}}
-		emittedStores.Store(r.emitted, struct{}{})
+		emittedStores.Lock()
+		emittedStores.all = append(emittedStores.all, weak.Make(r.emitted))
+		emittedStores.Unlock()
 	}
 	return r.emitted
 }

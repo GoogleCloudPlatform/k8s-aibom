@@ -18,7 +18,9 @@ package controller
 
 import (
 	"context"
+	"runtime"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -84,4 +86,62 @@ func TestIntegration_StatusUpdateFromReplacedAIBOMConflicts(t *testing.T) {
 	if got.UID != second.UID || got.Status.InputHash != "" || got.Status.LastReconciled != nil {
 		t.Fatalf("the replacement was written: UID %s status %+v", got.UID, got.Status)
 	}
+}
+
+// An AIBOM garbage-collected with its workload is seen by nothing but
+// the AIBOM delete watch. With the manager running, deleting an AIBOM
+// must release what a reconciler kept in memory for that object, and
+// leave alone what is kept for another object under another name.
+func TestIntegration_AIBOMDeleteReleasesTheKeptStatus(t *testing.T) {
+	env := startEnvTest(t)
+	ctx := context.Background()
+	c := env.k8sClient
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "released-aibom"}}
+	if err := c.Create(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	create := func(name string) *aibomv1beta1.AIBOM {
+		a := &aibomv1beta1.AIBOM{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns.Name},
+			Spec: aibomv1beta1.AIBOMSpec{
+				WorkloadRef:    aibomv1beta1.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment", Name: name},
+				BOMFormat:      "CycloneDX",
+				BOMSpecVersion: "1.6",
+			},
+		}
+		if err := c.Create(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	gone, stays := create("apps-deployment-gone"), create("apps-deployment-stays")
+
+	// A reconciler of its own, standing for any workload reconciler of
+	// the manager: the release reaches every one of them.
+	holder := &WorkloadReconciler{}
+	store := holder.emittedStore()
+	owed := &aibomv1beta1.AIBOMStatus{InputHash: "h"}
+	for _, a := range []*aibomv1beta1.AIBOM{gone, stays} {
+		store.accepted(client.ObjectKeyFromObject(a), a.UID, "workload", nil, "h", owed)
+	}
+	kept := func(a *aibomv1beta1.AIBOM) bool {
+		_, ok := store.pendingFor(client.ObjectKeyFromObject(a), a.UID, "workload", "h")
+		return ok
+	}
+
+	if err := c.Delete(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for kept(gone) {
+		if time.Now().After(deadline) {
+			t.Fatal("the status kept for a deleted AIBOM was not released by the delete watch")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !kept(stays) {
+		t.Fatal("deleting one AIBOM released what is kept for another")
+	}
+	runtime.KeepAlive(holder)
 }

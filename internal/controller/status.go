@@ -89,6 +89,12 @@ var BootstrapRaceRequeueAfter = 2 * time.Second
 // first status write never landed.
 const bootstrapRaceWindow = time.Minute
 
+// inBootstrapWindow reports whether an AIBOM created at created is, at
+// now, still young enough for its first status write to be in flight.
+func inBootstrapWindow(created, now time.Time) bool {
+	return now.Sub(created) < bootstrapRaceWindow
+}
+
 // ConfigLoadWait is how long a workload reconcile waits for the first
 // load of the configuration, which on a normal start takes a moment.
 var ConfigLoadWait = 5 * time.Second

@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
@@ -70,27 +71,39 @@ func TestEmittedHashes_LastPools(t *testing.T) {
 	facts := []scraper.InferencePoolMembership{{Pool: "ns/p", EndpointPicker: "epp"}}
 	status := &aibomv1beta1.AIBOMStatus{InputHash: "h1"}
 
-	if _, ok := e.lastPools(key, uid); ok {
+	if _, ok := e.lastPools(key, uid, "wl"); ok {
 		t.Fatal("nothing accepted yet")
 	}
 	given := append([]scraper.InferencePoolMembership(nil), facts...)
 	e.accepted(key, uid, "wl", given, "h1", status)
 	given[0].Pool = "changed by the caller"
-	got, ok := e.lastPools(key, uid)
+	got, ok := e.lastPools(key, uid, "wl")
 	if !ok || !reflect.DeepEqual(got, facts) {
 		t.Fatalf("lastPools = %v, %v: the record must not alias the slice it was given", got, ok)
 	}
 	got[0].Pool = "changed"
-	if again, _ := e.lastPools(key, uid); again[0].Pool != "ns/p" {
+	if again, _ := e.lastPools(key, uid, "wl"); again[0].Pool != "ns/p" {
 		t.Fatal("the record must not alias the slice it returns")
 	}
-	if _, ok := e.lastPools(key, other); ok {
+	if _, ok := e.lastPools(key, other, "wl"); ok {
 		t.Fatal("facts accepted for one object must not be offered for another with the same name")
+	}
+	if _, ok := e.lastPools(key, uid, "another-workload"); ok {
+		t.Fatal("facts of one workload object must not be offered for a workload that replaced it")
+	}
+	// A confirmed write settles what is owed; the facts still belong to
+	// the workload they were accepted for.
+	e.record(key, uid, "h1")
+	if _, ok := e.lastPools(key, uid, "wl"); !ok {
+		t.Fatal("a confirmed write keeps the routing facts")
+	}
+	if _, ok := e.lastPools(key, uid, "another-workload"); ok {
+		t.Fatal("after a confirmed write the facts are still those of the workload they were accepted for")
 	}
 
 	// A document with no pool facts is still a document that was accepted.
 	e.accepted(key, uid, "wl", nil, "h0", status)
-	if got, ok := e.lastPools(key, uid); !ok || len(got) != 0 {
+	if got, ok := e.lastPools(key, uid, "wl"); !ok || len(got) != 0 {
 		t.Fatalf("accepted with no pools: %v, %v", got, ok)
 	}
 
@@ -101,13 +114,13 @@ func TestEmittedHashes_LastPools(t *testing.T) {
 	if r.emittedBefore(key, uid, "h1") {
 		t.Fatal("unconfirm clears the hash")
 	}
-	if got, ok := e.lastPools(key, uid); !ok || !reflect.DeepEqual(got, facts) {
+	if got, ok := e.lastPools(key, uid, "wl"); !ok || !reflect.DeepEqual(got, facts) {
 		t.Fatal("unconfirm keeps the routing facts")
 	}
 
 	// The object is replaced: a record for the new UID starts empty.
 	e.record(key, other, "h9")
-	if _, ok := e.lastPools(key, other); ok {
+	if _, ok := e.lastPools(key, other, "wl"); ok {
 		t.Fatal("a new object inherits no routing facts")
 	}
 	if r.emittedBefore(key, uid, "h1") || r.emittedBefore(key, uid, "h9") {
@@ -117,11 +130,11 @@ func TestEmittedHashes_LastPools(t *testing.T) {
 	// forget drops the facts and the hash of the object it is about.
 	e.accepted(key, other, "wl", facts, "h9", status)
 	e.record(key, other, "h9")
-	if _, ok := e.lastPools(key, other); !ok {
+	if _, ok := e.lastPools(key, other, "wl"); !ok {
 		t.Fatal("setup: facts recorded for the new object")
 	}
 	e.forget(key)
-	if _, ok := e.lastPools(key, other); ok {
+	if _, ok := e.lastPools(key, other, "wl"); ok {
 		t.Fatal("forget clears the routing facts")
 	}
 	if r.emittedBefore(key, other, "h9") {
@@ -180,7 +193,7 @@ func TestEmittedHashes_OwedStatus(t *testing.T) {
 	if _, ok := e.pendingFor(key, uid, "wl", "h1"); ok {
 		t.Fatal("settle releases the owed status")
 	}
-	if got, ok := e.lastPools(key, uid); !ok || len(got) != 1 {
+	if got, ok := e.lastPools(key, uid, "wl"); !ok || len(got) != 1 {
 		t.Fatal("settle keeps the routing facts")
 	}
 	e.settle(types.NamespacedName{Namespace: "ns", Name: "never-seen"})
@@ -194,16 +207,58 @@ func TestEmittedHashes_OwedStatus(t *testing.T) {
 	// An AIBOM garbage-collected with its workload is released through
 	// the registry of every reconciler's record.
 	e.accepted(key, uid, "wl", nil, "h1", status)
-	second := (&WorkloadReconciler{}).emittedStore()
+	holder := &WorkloadReconciler{}
+	second := holder.emittedStore()
 	second.accepted(key, uid, "wl", nil, "h1", status)
-	forgetEmitted(key)
-	for _, store := range []*emittedHashes{e, second} {
+	kept := func(store *emittedHashes) bool {
 		store.mu.Lock()
-		_, kept := store.m[key]
-		store.mu.Unlock()
-		if kept {
-			t.Fatal("forgetEmitted must release the record in every reconciler")
+		defer store.mu.Unlock()
+		_, ok := store.m[key]
+		return ok
+	}
+	// The deletion of another object of that name releases nothing.
+	forgetEmitted(key, "an-earlier-object")
+	if !kept(e) || !kept(second) {
+		t.Fatal("a record must only be released by the deletion of the object it is about")
+	}
+	forgetEmitted(key, uid)
+	if kept(e) || kept(second) {
+		t.Fatal("forgetEmitted must release the record in every reconciler")
+	}
+	runtime.KeepAlive(holder)
+}
+
+// The registry does not keep a reconciler's record alive, and drops its
+// entry once the record is gone.
+func TestEmittedHashes_RegistryHoldsNoRecordAlive(t *testing.T) {
+	registered := func() int {
+		emittedStores.Lock()
+		defer emittedStores.Unlock()
+		return len(emittedStores.all)
+	}
+	// Compact first: earlier tests left entries behind.
+	runtime.GC()
+	forgetEmitted(types.NamespacedName{}, "")
+	before := registered()
+	func() {
+		for range 64 {
+			(&WorkloadReconciler{}).emittedStore()
 		}
+	}()
+	if got := registered(); got != before+64 {
+		t.Fatalf("setup: %d registered, want %d", got, before+64)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		runtime.GC()
+		forgetEmitted(types.NamespacedName{}, "")
+		if registered() <= before {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d records still registered after their reconcilers were dropped, want at most %d", registered(), before)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -229,7 +284,9 @@ func TestEmittedHashes_NoteStatusWrite(t *testing.T) {
 		{"outcome unknown: internal error", apierrors.NewInternalError(errors.New("etcd")), true, true},
 		{"outcome unknown: request timeout", apierrors.NewTimeoutError("slow", 1), true, true},
 		{"outcome unknown: 408", &apierrors.StatusError{ErrStatus: metav1.Status{Code: 408, Reason: metav1.StatusReasonTimeout}}, true, true},
-		{"refused: conflict", apierrors.NewConflict(gr, key.Name, errors.New("stale")), false, false},
+		{"outcome unknown: conflict (a retried write may have landed)", apierrors.NewConflict(gr, key.Name, errors.New("stale")), true, true},
+		{"refused: bad request", apierrors.NewBadRequest("no"), false, false},
+		{"refused: too many requests", apierrors.NewTooManyRequests("slow down", 1), false, false},
 		{"refused: forbidden", apierrors.NewForbidden(gr, key.Name, errors.New("rbac")), false, false},
 		{"refused: invalid", apierrors.NewInvalid(schema.GroupKind{Kind: "AIBOM"}, key.Name, nil), false, false},
 		{"refused: too large", apierrors.NewRequestEntityTooLargeError("status"), false, false},
@@ -252,4 +309,26 @@ func TestEmittedHashes_NoteStatusWrite(t *testing.T) {
 			}
 		})
 	}
+
+	// The object is gone: what was kept for it is released, and nothing
+	// kept for another object of that name.
+	t.Run("not found releases the record of that object only", func(t *testing.T) {
+		r := &WorkloadReconciler{}
+		e := r.emittedStore()
+		status := &aibomv1beta1.AIBOMStatus{InputHash: "h1"}
+		gone := apierrors.NewNotFound(gr, key.Name)
+		e.accepted(key, "b", "wl", nil, "h1", status)
+		r.noteStatusWrite(key, obj(), gone)
+		if _, ok := e.pendingFor(key, "b", "wl", "h1"); !ok {
+			t.Fatal("the deletion of object a released what was kept for object b")
+		}
+		e.accepted(key, "a", "wl", nil, "h1", status)
+		r.noteStatusWrite(key, obj(), gone)
+		e.mu.Lock()
+		_, kept := e.m[key]
+		e.mu.Unlock()
+		if kept {
+			t.Fatal("a status write answered with not found must release the record of that object")
+		}
+	})
 }

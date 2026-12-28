@@ -173,46 +173,62 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
-- **An AIBOM whose first status write failed gets its status.** A
+- **An AIBOM whose first status write failed can get its status.** A
   reconcile that finds an AIBOM without status waits, taking the status
   write to be in flight. If that write had failed, every later reconcile
-  waited again and the status stayed empty. What happens now:
-  - *Same controller process, same inputs, same workload object, and
-    every sink had accepted the document:* the controller kept the
-    status it built and the retry writes it. The document is not built
-    or delivered again. The time, the workload generation and the pool
-    lookup state in that status are brought up to date.
-  - *Any other AIBOM without status:* the wait ends one minute after
-    the AIBOM was created, and a document is built and delivered.
-  - *A copy of the AIBOM that may be stale:* when this process wrote any
-    status for the object within the last minute, or attempted a write
-    whose outcome it does not know (a timeout, a 5xx), a copy without
-    status that is not at the version it wrote is waited out for up to
-    that minute instead of being built from. A write the API server
-    refused is known not to have happened and causes no wait. KubeAI
-    Models are exempt from both waits.
-  - *Identity:* what the controller remembers is bound to the AIBOM's
-    UID. An AIBOM deleted and created again under the same name is not
-    held back by the earlier object, is not given its status, and is
-    not modified by a reconcile that started from the earlier object.
-  - *InferencePool facts while the pool view is unavailable:* an AIBOM
+  of a workload other than a KubeAI Model waited again and the status
+  stayed empty. What happens now:
+  - *Status repair.* When every sink accepted the document and the
+    status write did not succeed, the controller keeps the status it
+    built. While that record exists (same controller process, same
+    AIBOM object, same workload object, same inputs, AIBOM still
+    without a document), a retry writes that status and the document is
+    not built or delivered again. The time, the workload generation and
+    the pool lookup state in it are brought up to date. The record is
+    released when the status is written or read back, and when the
+    AIBOM is deleted.
+  - *Any other AIBOM without status.* One minute after the AIBOM was
+    created it stops being taken for a write in flight. From the next
+    reconcile on, a document is built and delivered, subject to the two
+    points below.
+  - *A copy of the AIBOM that may be stale.* For one minute after this
+    process wrote any status for the object, or made a write whose
+    outcome it does not know (a timeout, a 5xx, a broken connection, or
+    a conflict, which a retried request can turn a performed write
+    into), a copy without status that is not at the version it wrote
+    is not built from; the reconcile comes back after 2 seconds. A
+    single answer from the API server that it refused the write (403,
+    413, 422 and the like) causes no such wait. KubeAI Models are
+    exempt from this wait and from the one-minute rule above.
+  - *InferencePool facts while the pool view is unavailable.* An AIBOM
     without status uses the facts of the last document every sink
-    accepted. A controller with no such memory (it restarted) writes a
-    status without pool facts only when its latest read of the
-    InferencePool CRD found none, or its removal was confirmed. A watch
-    that has not started, a CRD that exists but is not ready, a CRD
-    read that failed and a failing watch all wait for the view.
+    accepted for the same AIBOM object and the same workload object.
+    Without such a record (the controller restarted, or the workload
+    was replaced) the update waits for the view, with two exceptions
+    in which a status without pool facts is written: the controller's
+    latest read of the InferencePool CRD found none, or the removal of
+    a CRD it had been watching was confirmed and no new watch has
+    started since. The second holds even if a later read finds a new
+    CRD that is not yet ready.
+  - *Identity.* The new record and the status repair are bound to the
+    AIBOM's UID: an AIBOM deleted and created again under the same name
+    is not held back by that record and is not given the earlier
+    object's status, and the create-or-update step of a reconcile that
+    started from the earlier object changes nothing on the new one.
+    Other bookkeeping that existed before (the record of the published
+    document used during pool outages) is still keyed by name.
 
-  Limits, unchanged from before: the memory does not survive a restart,
-  so after a restart between delivery and status write the document can
-  be delivered once more. With several sinks, one failure delivers to
-  all of them again. A sink enabled after a document was built does not
-  receive that document. Once an AIBOM has a status, a later document
-  whose status write fails is delivered again on retry, and during a
-  pool outage the facts in the written status are used. A cached "not
-  found" for an AIBOM that exists, and a cached older status, are acted
-  on as read. A document can still be delivered before the controller
-  notices that the AIBOM was replaced. Replaces #487.
+  Limits, none of them new: the record does not survive a restart, so
+  after a restart between delivery and status write the document can be
+  delivered again. With several sinks, one failure delivers to all of
+  them again. A sink enabled after a document was accepted is not sent
+  that document. Once an AIBOM has a status, a later document whose
+  status write fails can be delivered again on retry, and during a pool
+  outage the facts in the written status are used. A cached "not found"
+  for an AIBOM that exists, and a cached older status that has a
+  document, are acted on as read. A document can still be delivered
+  before the controller notices that the AIBOM was replaced. Replaces
+  #487.
 
 - **Runtime version is recorded for post-releases, release candidates and
   multi-part variant tags.** The version check accepted at most three
