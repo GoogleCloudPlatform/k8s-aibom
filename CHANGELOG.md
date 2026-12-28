@@ -184,9 +184,13 @@ All notable changes to k8s-aibom are documented here. The format follows
     AIBOM object, same workload object, same inputs, AIBOM still
     without a document), a retry writes that status and the document is
     not built or delivered again. The time, the workload generation and
-    the pool lookup state in it are brought up to date. The record is
-    released when the status is written or read back, and when the
-    AIBOM is deleted.
+    the pool lookup state in it are brought up to date. The kept
+    status is dropped when the status is written or read back. When the
+    AIBOM is deleted the whole record goes with the delete event, or,
+    for a record made after that event, at a later reconcile by the
+    same controller once the status has been owed for five minutes. A
+    status write answered with an error, including 404, does not drop
+    it.
   - *Any other AIBOM without status.* One minute after the AIBOM was
     created it stops being taken for a write in flight. From the next
     reconcile on, a document is built and delivered, subject to the two
@@ -196,7 +200,9 @@ All notable changes to k8s-aibom are documented here. The format follows
     outcome it does not know (a timeout, a 5xx, a broken connection, or
     a conflict, which a retried request can turn a performed write
     into), a copy without status that is not at the version it wrote
-    is not built from; the reconcile comes back after 2 seconds. A
+    is not built from: a reconcile that gets as far as building comes
+    back after 2 seconds instead. (A status repair, above, is tried
+    first, and an update waiting for the pool view waits for that.) A
     single answer from the API server that it refused the write (403,
     413, 422 and the like) causes no such wait. KubeAI Models are
     exempt from this wait and from the one-minute rule above.

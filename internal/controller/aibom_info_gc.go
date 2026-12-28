@@ -76,8 +76,9 @@ func (r *AIBOMInfoGCReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // by the time a reconcile runs, another AIBOM of the same name may
 // exist and have a record of its own.
 func observeAIBOMDelete(e event.DeleteEvent) bool {
-	if e.Object != nil {
-		forgetEmitted(client.ObjectKeyFromObject(e.Object), e.Object.GetUID())
+	// A typed nil inside the interface is not a deleted object either.
+	if a, ok := e.Object.(*aibomv1beta1.AIBOM); ok && a != nil {
+		forgetEmitted(client.ObjectKeyFromObject(a), a.UID)
 	}
 	return true
 }

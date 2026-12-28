@@ -310,25 +310,64 @@ func TestEmittedHashes_NoteStatusWrite(t *testing.T) {
 		})
 	}
 
-	// The object is gone: what was kept for it is released, and nothing
-	// kept for another object of that name.
-	t.Run("not found releases the record of that object only", func(t *testing.T) {
+	// A 404 is a refusal like any other 4xx. It may mean the object was
+	// deleted, but an admission webhook can deny with that code while
+	// the object is there: what is kept for the object stays.
+	t.Run("not found is a refusal and releases nothing", func(t *testing.T) {
 		r := &WorkloadReconciler{}
 		e := r.emittedStore()
 		status := &aibomv1beta1.AIBOMStatus{InputHash: "h1"}
-		gone := apierrors.NewNotFound(gr, key.Name)
-		e.accepted(key, "b", "wl", nil, "h1", status)
-		r.noteStatusWrite(key, obj(), gone)
-		if _, ok := e.pendingFor(key, "b", "wl", "h1"); !ok {
-			t.Fatal("the deletion of object a released what was kept for object b")
-		}
 		e.accepted(key, "a", "wl", nil, "h1", status)
-		r.noteStatusWrite(key, obj(), gone)
+		r.noteStatusWrite(key, obj(), apierrors.NewNotFound(gr, key.Name))
+		if _, ok := e.pendingFor(key, "a", "wl", "h1"); !ok {
+			t.Fatal("a status write answered with not found released the status owed to the object")
+		}
+		if e.wroteWithin(key, "a", "6", time.Minute) {
+			t.Fatal("a refused write must not start the stale read guard")
+		}
+	})
+
+	t.Run("forgetObject releases the record of that object only", func(t *testing.T) {
+		e := (&WorkloadReconciler{}).emittedStore()
+		status := &aibomv1beta1.AIBOMStatus{InputHash: "h1"}
+		e.accepted(key, "b", "wl", nil, "h1", status)
+		e.forgetObject(key, "a")
+		if _, ok := e.pendingFor(key, "b", "wl", "h1"); !ok {
+			t.Fatal("releasing object a released what was kept for object b")
+		}
+		e.forgetObject(key, "b")
+		if _, ok := e.pendingFor(key, "b", "wl", "h1"); ok {
+			t.Fatal("the record of the released object is still kept")
+		}
+	})
+
+	// owedSince lists statuses owed for long enough, and answers at most
+	// once per interval.
+	t.Run("owedSince", func(t *testing.T) {
+		e := (&WorkloadReconciler{}).emittedStore()
+		status := &aibomv1beta1.AIBOMStatus{InputHash: "h1"}
+		young := types.NamespacedName{Namespace: "ns", Name: "young"}
+		settled := types.NamespacedName{Namespace: "ns", Name: "settled"}
+		e.accepted(key, "a", "wl", nil, "h1", status)
+		e.accepted(young, "y", "wl", nil, "h1", status)
+		e.accepted(settled, "s", "wl", nil, "h1", status)
+		e.record(settled, "s", "h1")
 		e.mu.Lock()
-		_, kept := e.m[key]
+		for _, k := range []types.NamespacedName{key, settled} {
+			rec := e.m[k]
+			rec.owedAt = time.Now().Add(-6 * time.Minute)
+			e.m[k] = rec
+		}
 		e.mu.Unlock()
-		if kept {
-			t.Fatal("a status write answered with not found must release the record of that object")
+		got := e.owedSince(5*time.Minute, time.Minute)
+		if len(got) != 1 || got[key] != "a" {
+			t.Fatalf("owedSince = %v, want only the status owed for more than five minutes", got)
+		}
+		if again := e.owedSince(5*time.Minute, time.Minute); again != nil {
+			t.Fatalf("asked again within the interval: %v, want nothing", again)
+		}
+		if later := e.owedSince(5*time.Minute, 0); len(later) != 1 {
+			t.Fatalf("asked again after the interval: %v", later)
 		}
 	})
 }

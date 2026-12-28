@@ -1124,22 +1124,135 @@ func TestStatusRecovery_OwedStatusIsReleasedWithTheAIBOM(t *testing.T) {
 			t.Fatal("the status owed to the replacement was not written")
 		}
 	})
-	// The AIBOM is deleted while its first status write is on the way:
-	// the write is answered with "not found" after every delete event
-	// has been handled. Nothing else will release the record.
-	t.Run("status write finds the AIBOM gone", func(t *testing.T) {
+	// The AIBOM and its workload are deleted while a reconcile is past
+	// its create call: the delete event is handled before the delivery
+	// is recorded, the status write then fails, and the workload is
+	// gone, so that key is never reconciled again. The record is found
+	// by the periodic check from any later reconcile of the same
+	// reconciler, once the status has been owed for five minutes.
+	t.Run("record made after the delete event", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"status write timed out", errRefused},
+			{"status write answered not found", apierrors.NewNotFound(schema.GroupResource{Resource: "aiboms"}, "gone")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e := newRecoveryEnv(t)
+				r := e.reconciler(servingView(t))
+				e.failStatus = tc.err
+				if _, err := r.Reconcile(ctx, e.req); err == nil {
+					t.Fatal("setup: the status write must fail")
+				}
+				e.failStatus = nil
+				gone := e.aibom()
+				// The delete event came before the record was made, so
+				// it released nothing; then both objects go.
+				if err := e.c.Delete(ctx, gone); err != nil {
+					t.Fatal(err)
+				}
+				if err := e.c.Delete(ctx, e.dep); err != nil {
+					t.Fatal(err)
+				}
+				e.reconcile(r)
+				if !e.owed(r) {
+					t.Fatal("setup: nothing has released the record yet")
+				}
+
+				// Another workload of the same kind reconciles later.
+				other := e.dep.DeepCopy()
+				other.Name, other.ResourceVersion, other.UID = "other", "", "uid-other"
+				if err := e.c.Create(ctx, other); err != nil {
+					t.Fatal(err)
+				}
+				otherReq := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(other)}
+				// Four minutes after the delivery, with a check due: too
+				// early to take a cached "not found" for a deletion.
+				store := r.emittedStore()
+				elapse := func(d time.Duration) {
+					store.mu.Lock()
+					defer store.mu.Unlock()
+					rec := store.m[e.key]
+					rec.owedAt = rec.owedAt.Add(-d)
+					store.m[e.key] = rec
+					store.orphansChecked = time.Time{}
+				}
+				elapse(4 * time.Minute)
+				if _, err := r.Reconcile(ctx, otherReq); err != nil {
+					t.Fatal(err)
+				}
+				if !e.owed(r) {
+					t.Fatal("a status owed for four minutes must not be checked yet")
+				}
+				// Two minutes later.
+				elapse(2 * time.Minute)
+				if _, err := r.Reconcile(ctx, otherReq); err != nil {
+					t.Fatal(err)
+				}
+				store.mu.Lock()
+				_, kept := store.m[e.key]
+				store.mu.Unlock()
+				if kept {
+					t.Fatal("the record of an AIBOM that no longer exists is still kept")
+				}
+			})
+		}
+	})
+	// The same check leaves alone a record whose AIBOM still exists,
+	// however long its status has been owed, and releases one whose
+	// name now belongs to another object.
+	t.Run("periodic check keeps a live object's record", func(t *testing.T) {
+		e := newRecoveryEnv(t)
+		r := e.reconciler(servingView(t))
+		e.refuseFirstWrite(r)
+		age := func() {
+			store := r.emittedStore()
+			store.mu.Lock()
+			rec := store.m[e.key]
+			rec.owedAt = rec.owedAt.Add(-6 * time.Minute)
+			store.m[e.key] = rec
+			store.orphansChecked = time.Time{}
+			store.mu.Unlock()
+		}
+		age()
+		r.releaseOrphans(ctx)
+		if !e.owed(r) {
+			t.Fatal("the status owed to an AIBOM that exists was released")
+		}
+		e.replaceAIBOM(0)
+		age()
+		r.releaseOrphans(ctx)
+		if e.owed(r) {
+			t.Fatal("the status owed to a replaced AIBOM is still kept")
+		}
+	})
+	// A status write answered with "not found" by an admission webhook,
+	// while the AIBOM exists: the record stays and the retry repairs
+	// the status without a second delivery.
+	t.Run("not found answer for an AIBOM that exists", func(t *testing.T) {
 		e := newRecoveryEnv(t)
 		r := e.reconciler(servingView(t))
 		e.failStatus = apierrors.NewNotFound(schema.GroupResource{Resource: "aiboms"}, e.key.Name)
 		if _, err := r.Reconcile(ctx, e.req); !apierrors.IsNotFound(err) {
 			t.Fatalf("reconcile: %v, want the not-found answer of the status write", err)
 		}
-		store := r.emittedStore()
-		store.mu.Lock()
-		_, kept := store.m[e.key]
-		store.mu.Unlock()
-		if kept {
-			t.Fatal("a record is kept for an AIBOM the API server says does not exist")
+		e.failStatus = nil
+		e.reconcile(r)
+		if n := len(e.emittedPools()); n != 1 || e.builds != 1 {
+			t.Fatalf("%d deliveries, %d builds: want the one accepted delivery only", n, e.builds)
+		}
+		if !documentInStatus(e.aibom()) {
+			t.Fatal("the owed status was not written")
+		}
+	})
+	// A delete event carrying a typed nil object is ignored.
+	t.Run("delete event without an object", func(t *testing.T) {
+		var none *aibomv1beta1.AIBOM
+		for _, ev := range []event.DeleteEvent{{}, {Object: none}} {
+			if !observeAIBOMDelete(ev) {
+				t.Fatal("the event must still be let through")
+			}
 		}
 	})
 }

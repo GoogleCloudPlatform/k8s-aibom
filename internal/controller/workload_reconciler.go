@@ -222,6 +222,10 @@ func (r *WorkloadReconciler) reconcileWorkload(ctx context.Context, req Workload
 	defer cancel()
 	logger := log.FromContext(ctx)
 
+	// Housekeeping, rate-limited inside: records kept for AIBOMs that
+	// were deleted without this reconciler hearing of it.
+	r.releaseOrphans(ctx)
+
 	// The workload controllers start together with the config
 	// controller, so on startup the Store may still hold compiled
 	// defaults. Nothing may be emitted, recorded or deleted on those.
@@ -753,6 +757,8 @@ type emission struct {
 	// the status is written.
 	owed     *aibomv1beta1.AIBOMStatus
 	owedHash string
+	// owedAt is when that status was last recorded as owed.
+	owedAt time.Time
 	// owedFor is the UID of the workload that document describes: the
 	// status is not owed to an AIBOM a replacement workload inherited.
 	owedFor types.UID
@@ -774,11 +780,13 @@ var errAIBOMReplaced = errors.New("AIBOM replaced during the reconcile")
 //
 //   - Acknowledged: the object now has a.ResourceVersion. A later read
 //     at that version is this write and nothing older.
-//   - The object does not exist (404): it was deleted. What was kept for
-//     it is released; no later event is certain to do it.
-//   - Refused by the API server (any other 4xx answer except a conflict
-//     and a request timeout): the object was not changed. Nothing is
-//     recorded.
+//   - Refused by the API server (a 4xx answer other than a conflict and
+//     a request timeout): the object was not changed. Nothing is
+//     recorded. That includes 404: the answer may mean the object was
+//     deleted, but an admission webhook can deny with any code, so it
+//     proves nothing about the object. A record kept for an object that
+//     is in fact gone is released by the delete event or, failing that,
+//     by releaseOrphans.
 //   - Anything else: it is not known whether a write landed, and it
 //     counts as if one had, at a version this process never saw. That
 //     includes a conflict: the client may retry a request whose first
@@ -788,11 +796,41 @@ func (r *WorkloadReconciler) noteStatusWrite(key types.NamespacedName, a *aibomv
 	switch {
 	case err == nil:
 		r.emittedStore().wrote(key, a.UID, a.ResourceVersion)
-	case apierrors.IsNotFound(err):
-		r.emittedStore().forgetObject(key, a.UID)
 	case statusWriteRefused(err):
 	default:
 		r.emittedStore().wrote(key, a.UID, "")
+	}
+}
+
+// orphanCheckAfter is how long a status must have been owed before
+// releaseOrphans asks whether its AIBOM still exists, and
+// orphanCheckEvery is how often it looks. The first is far longer than
+// any informer takes to show an object this process created, so a
+// "not found" from the cache at that age means deleted, not "not seen
+// yet".
+const (
+	orphanCheckAfter = 5 * time.Minute
+	orphanCheckEvery = time.Minute
+)
+
+// releaseOrphans drops records kept for AIBOMs that no longer exist. The
+// delete watch (observeAIBOMDelete) is the normal way a record is
+// released, but it can only release what is recorded when the event
+// arrives: a reconcile that was already past its create call records
+// the delivery afterwards, and when the workload is gone too nothing
+// ever reconciles that key again. So, at most once a minute, each
+// record whose status has been owed for five minutes is checked against
+// the cache: the record goes when the AIBOM is not found or is another
+// object. A record whose object still exists is kept, however long its
+// status write keeps failing.
+func (r *WorkloadReconciler) releaseOrphans(ctx context.Context) {
+	store := r.emittedStore()
+	for key, uid := range store.owedSince(orphanCheckAfter, orphanCheckEvery) {
+		var a aibomv1beta1.AIBOM
+		err := r.Get(ctx, key, &a)
+		if apierrors.IsNotFound(err) || (err == nil && a.UID != uid) {
+			store.forgetObject(key, uid)
+		}
 	}
 }
 
@@ -813,6 +851,8 @@ func statusWriteRefused(err error) bool {
 type emittedHashes struct {
 	mu sync.Mutex
 	m  map[types.NamespacedName]emission
+	// orphansChecked is when owedSince last answered.
+	orphansChecked time.Time
 }
 
 // entry returns the record for key if it is about uid, and a fresh one
@@ -869,7 +909,31 @@ func (e *emittedHashes) accepted(key types.NamespacedName, uid, workload types.U
 	cur.pools = append([]scraper.InferencePoolMembership(nil), pools...)
 	cur.accepted, cur.acceptedFor = true, workload
 	cur.owed, cur.owedHash, cur.owedFor = status.DeepCopy(), hash, workload
+	cur.owedAt = time.Now()
 	e.m[key] = cur
+}
+
+// owedSince returns the AIBOM objects whose status has been owed for at
+// least age, by key. It answers at most once per every: in between it
+// returns nothing.
+func (e *emittedHashes) owedSince(age, every time.Duration) map[types.NamespacedName]types.UID {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	if now.Sub(e.orphansChecked) < every {
+		return nil
+	}
+	e.orphansChecked = now
+	var out map[types.NamespacedName]types.UID
+	for key, cur := range e.m {
+		if cur.owed != nil && now.Sub(cur.owedAt) >= age {
+			if out == nil {
+				out = map[types.NamespacedName]types.UID{}
+			}
+			out[key] = cur.uid
+		}
+	}
+	return out
 }
 
 // settle drops the status owed for key, if any: it has been read back
