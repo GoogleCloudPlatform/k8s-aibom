@@ -816,15 +816,13 @@ type emittedHashes struct {
 
 // put stores cur under key, unless cur is about an AIBOM object whose
 // deletion the delete watch has already seen (deletedAIBOMs): then
-// nothing may be kept for it, and what is there is dropped. A reconcile
-// that was past its create call when the object was deleted gets here
-// after the delete event was handled, and when the workload is gone too
-// nothing ever reconciles that key again. The caller holds the lock.
+// nothing is kept for it. (What was recorded before the delete event
+// went with that event, in forgetEmitted.) A reconcile that was past
+// its create call when the object was deleted gets here after the
+// delete event was handled, and when the workload is gone too nothing
+// ever reconciles that key again. The caller holds the lock.
 func (e *emittedHashes) put(key types.NamespacedName, cur emission) {
 	if deletedAIBOMs.has(cur.uid) {
-		if old, ok := e.m[key]; ok && old.uid == cur.uid {
-			delete(e.m, key)
-		}
 		return
 	}
 	e.m[key] = cur
@@ -1014,9 +1012,6 @@ type deletedUIDs struct {
 // note records that the object uid was deleted, and forgets deletions
 // older than deletedAIBOMTTL.
 func (d *deletedUIDs) note(uid types.UID) {
-	if uid == "" {
-		return
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := time.Now()
@@ -1032,7 +1027,7 @@ func (d *deletedUIDs) note(uid types.UID) {
 }
 
 // has reports whether the object uid was seen deleted within
-// deletedAIBOMTTL.
+// deletedAIBOMTTL. An empty UID names no object.
 func (d *deletedUIDs) has(uid types.UID) bool {
 	if uid == "" {
 		return false
