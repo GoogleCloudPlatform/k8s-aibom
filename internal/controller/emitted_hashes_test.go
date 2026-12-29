@@ -64,6 +64,7 @@ func TestEmittedHashes_RecordForgetAndLazyInit(t *testing.T) {
 // before the status write, survive a sink failure, and never apply to
 // another object.
 func TestEmittedHashes_LastPools(t *testing.T) {
+	forgetDeletions(t)
 	r := &WorkloadReconciler{}
 	e := r.emittedStore()
 	key := types.NamespacedName{Namespace: "ns", Name: "apps-deployment-vllm"}
@@ -145,6 +146,7 @@ func TestEmittedHashes_LastPools(t *testing.T) {
 // The status owed for an accepted document is offered only to the same
 // object, for the same inputs, and only until a status write succeeds.
 func TestEmittedHashes_OwedStatus(t *testing.T) {
+	forgetDeletions(t)
 	r := &WorkloadReconciler{}
 	e := r.emittedStore()
 	key := types.NamespacedName{Namespace: "ns", Name: "apps-deployment-vllm"}
@@ -231,6 +233,7 @@ func TestEmittedHashes_OwedStatus(t *testing.T) {
 // The registry does not keep a reconciler's record alive, and drops its
 // entry once the record is gone.
 func TestEmittedHashes_RegistryHoldsNoRecordAlive(t *testing.T) {
+	forgetDeletions(t)
 	registered := func() int {
 		emittedStores.Lock()
 		defer emittedStores.Unlock()
@@ -264,6 +267,7 @@ func TestEmittedHashes_RegistryHoldsNoRecordAlive(t *testing.T) {
 
 // The stale read guard goes by the outcome of each status write.
 func TestEmittedHashes_NoteStatusWrite(t *testing.T) {
+	forgetDeletions(t)
 	key := types.NamespacedName{Namespace: "ns", Name: "apps-deployment-vllm"}
 	gr := schema.GroupResource{Resource: "aiboms"}
 	obj := func() *aibomv1beta1.AIBOM {
@@ -340,34 +344,92 @@ func TestEmittedHashes_NoteStatusWrite(t *testing.T) {
 			t.Fatal("the record of the released object is still kept")
 		}
 	})
+}
 
-	// owedSince lists statuses owed for long enough, and answers at most
-	// once per interval.
-	t.Run("owedSince", func(t *testing.T) {
-		e := (&WorkloadReconciler{}).emittedStore()
-		status := &aibomv1beta1.AIBOMStatus{InputHash: "h1"}
-		young := types.NamespacedName{Namespace: "ns", Name: "young"}
-		settled := types.NamespacedName{Namespace: "ns", Name: "settled"}
-		e.accepted(key, "a", "wl", nil, "h1", status)
-		e.accepted(young, "y", "wl", nil, "h1", status)
-		e.accepted(settled, "s", "wl", nil, "h1", status)
-		e.record(settled, "s", "h1")
+// forgetDeletions clears the list of AIBOMs seen deleted, before and
+// after a test that uses fixed UIDs.
+func forgetDeletions(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		deletedAIBOMs.mu.Lock()
+		deletedAIBOMs.at = nil
+		deletedAIBOMs.mu.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
+}
+
+// Nothing is kept for an AIBOM object the delete watch has seen go: a
+// reconcile that was past its create call when the object was deleted
+// records its delivery, and the outcome of its status write, after the
+// delete event. The list of deleted UIDs is bounded in time.
+func TestEmittedHashes_NothingKeptForADeletedObject(t *testing.T) {
+	forgetDeletions(t)
+	r := &WorkloadReconciler{}
+	e := r.emittedStore()
+	key := types.NamespacedName{Namespace: "ns", Name: "apps-deployment-vllm"}
+	status := &aibomv1beta1.AIBOMStatus{InputHash: "h1"}
+	kept := func() bool {
 		e.mu.Lock()
-		for _, k := range []types.NamespacedName{key, settled} {
-			rec := e.m[k]
-			rec.owedAt = time.Now().Add(-6 * time.Minute)
-			e.m[k] = rec
-		}
-		e.mu.Unlock()
-		got := e.owedSince(5*time.Minute, time.Minute)
-		if len(got) != 1 || got[key] != "a" {
-			t.Fatalf("owedSince = %v, want only the status owed for more than five minutes", got)
-		}
-		if again := e.owedSince(5*time.Minute, time.Minute); again != nil {
-			t.Fatalf("asked again within the interval: %v, want nothing", again)
-		}
-		if later := e.owedSince(5*time.Minute, 0); len(later) != 1 {
-			t.Fatalf("asked again after the interval: %v", later)
-		}
-	})
+		defer e.mu.Unlock()
+		_, ok := e.m[key]
+		return ok
+	}
+
+	// The delete event for object "gone" is handled first.
+	forgetEmitted(key, "gone")
+	e.accepted(key, "gone", "wl", nil, "h1", status)
+	if kept() {
+		t.Fatal("a delivery recorded after the object's delete event was kept")
+	}
+	e.wrote(key, "gone", "")
+	e.record(key, "gone", "h1")
+	if kept() {
+		t.Fatal("a status write noted after the object's delete event was kept")
+	}
+
+	// Another object of the same name is unaffected.
+	e.accepted(key, "next", "wl", nil, "h1", status)
+	if _, ok := e.pendingFor(key, "next", "wl", "h1"); !ok {
+		t.Fatal("the deletion of one object stopped records for its replacement")
+	}
+	// A late write for the deleted object does not disturb it either.
+	e.wrote(key, "gone", "")
+	if _, ok := e.pendingFor(key, "next", "wl", "h1"); !ok {
+		t.Fatal("a late write for the deleted object replaced the record of its replacement")
+	}
+
+	// A record that exists when its object is deleted, and anything
+	// noted for it afterwards.
+	forgetEmitted(key, "next")
+	e.wrote(key, "next", "7")
+	if kept() {
+		t.Fatal("the record of a deleted object is back")
+	}
+
+	// The list forgets deletions after deletedAIBOMTTL. The bound is
+	// written out: it must stay well above the reconcile deadline.
+	if deletedAIBOMTTL != 5*time.Minute || deletedAIBOMTTL < 2*DefaultReconcileTimeout {
+		t.Fatalf("deletedAIBOMTTL = %v, want 5m and well above the reconcile deadline %v", deletedAIBOMTTL, DefaultReconcileTimeout)
+	}
+	deletedAIBOMs.mu.Lock()
+	deletedAIBOMs.at["gone"] = time.Now().Add(-4 * time.Minute)
+	deletedAIBOMs.at["next"] = time.Now().Add(-6 * time.Minute)
+	deletedAIBOMs.mu.Unlock()
+	if !deletedAIBOMs.has("gone") || deletedAIBOMs.has("next") {
+		t.Fatal("a deletion is remembered for five minutes, no longer")
+	}
+	deletedAIBOMs.note("another")
+	deletedAIBOMs.mu.Lock()
+	_, old := deletedAIBOMs.at["next"]
+	n := len(deletedAIBOMs.at)
+	deletedAIBOMs.mu.Unlock()
+	if old || n != 2 {
+		t.Fatalf("%d deletions remembered, the six-minute-old one still there: %v", n, old)
+	}
+	// An empty UID is no object.
+	deletedAIBOMs.note("")
+	if deletedAIBOMs.has("") {
+		t.Fatal("an empty UID must not be remembered")
+	}
 }

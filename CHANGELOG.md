@@ -186,11 +186,11 @@ All notable changes to k8s-aibom are documented here. The format follows
     not built or delivered again. The time, the workload generation and
     the pool lookup state in it are brought up to date. The kept
     status is dropped when the status is written or read back. When the
-    AIBOM is deleted the whole record goes with the delete event, or,
-    for a record made after that event, at a later reconcile by the
-    same controller once the status has been owed for five minutes. A
-    status write answered with an error, including 404, does not drop
-    it.
+    AIBOM is deleted the whole record goes with the delete event, and
+    nothing is recorded for that object for five minutes afterwards (a
+    reconcile already under way may only then learn its delivery was
+    accepted). A status write answered with an error, including 404,
+    does not drop the kept status.
   - *Any other AIBOM without status.* One minute after the AIBOM was
     created it stops being taken for a write in flight. From the next
     reconcile on, a document is built and delivered, subject to the two
