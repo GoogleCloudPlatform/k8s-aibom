@@ -282,7 +282,12 @@ func TestInferencePoolFacts_Decision(t *testing.T) {
 	}
 	published := []scraper.InferencePoolMembership{{Pool: "ns/old"}}
 	inline := aibomWithDoc(t, published)
-	external := &aibomv1beta1.AIBOM{}
+	// A document that is not inline and that this process never recorded.
+	external := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{
+		BOMDocument: &aibomv1beta1.BOMDocumentRef{SHA256: "sha-external"}}}
+	// An AIBOM whose status holds no document: its first write failed, or
+	// never ran.
+	noDocument := &aibomv1beta1.AIBOM{}
 	noPoolHash, _ := scraper.HashBOMInputs(inputs())
 	externalNoPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: noPoolHash}}
 	// Part 2b: a summary with a lookup state lists the document's pools.
@@ -291,7 +296,8 @@ func TestInferencePoolFacts_Decision(t *testing.T) {
 	summaryNoPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: "stale",
 		Summary: &aibomv1beta1.AIBOMSummary{InferencePoolLookup: aibomv1beta1.InferencePoolLookupKnown}}}
 	summaryUnavailableNoPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{
-		Summary: &aibomv1beta1.AIBOMSummary{InferencePoolLookup: aibomv1beta1.InferencePoolLookupUnavailable}}}
+		BOMDocument: &aibomv1beta1.BOMDocumentRef{SHA256: "sha-external"},
+		Summary:     &aibomv1beta1.AIBOMSummary{InferencePoolLookup: aibomv1beta1.InferencePoolLookupUnavailable}}}
 	summaryWithPools := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: "stale",
 		Summary: &aibomv1beta1.AIBOMSummary{InferencePools: []string{"old"}, InferencePoolLookup: aibomv1beta1.InferencePoolLookupKnown}}}
 	preFeatureSummary := &aibomv1beta1.AIBOM{Status: aibomv1beta1.AIBOMStatus{InputHash: "stale",
@@ -302,6 +308,8 @@ func TestInferencePoolFacts_Decision(t *testing.T) {
 	unsynced := &InferencePoolView{}
 	unsynced.begin()
 	inactive := &InferencePoolView{}
+	notInstalled := &InferencePoolView{}
+	notInstalled.confirmAbsent()
 	removed := &InferencePoolView{}
 	removed.confirmRemoved()
 
@@ -330,6 +338,16 @@ func TestInferencePoolFacts_Decision(t *testing.T) {
 		// restart): never dropped, the update waits for the view.
 		{"unsynced, unknowable: defer", unsynced, scraper.CategoryInference, external, nil, true, unavail},
 		{"inactive, unknowable: defer", inactive, scraper.CategoryInference, external, nil, true, unavail},
+		// No document in the status and nothing this process delivered
+		// for the object. A watch that is failing, or one that has not
+		// run, may hide facts a sink already received: wait. Only a CRD
+		// that discovery read and did not find means no pools to lose.
+		{"unsynced, no document, no record: defer", unsynced, scraper.CategoryInference, noDocument, nil, true, unavail},
+		{"inactive, no document, no record: defer", inactive, scraper.CategoryInference, noDocument, nil, true, unavail},
+		{"CRD confirmed absent, no document, no record: none", notInstalled, scraper.CategoryInference, noDocument, nil, false, unavail},
+		// That evidence is about the blank status only: facts in a
+		// document this process cannot read back are still kept.
+		{"CRD confirmed absent, unknowable: defer", notInstalled, scraper.CategoryInference, external, nil, true, unavail},
 		// The summary names the pools but not their Endpoint Pickers, so
 		// it cannot rebuild the facts: still deferred.
 		{"summary with pools cannot rebuild facts: defer", inactive, scraper.CategoryInference, summaryWithPools, nil, true, unavail},
@@ -553,5 +571,74 @@ func TestInferencePoolView_RetriesIncompleteFanout(t *testing.T) {
 		reader.mu.Lock()
 		defer reader.mu.Unlock()
 		t.Fatalf("the namespace was never re-enqueued after %d list calls", reader.calls)
+	}
+}
+
+// Only a CRD that discovery read and did not find counts as absent, and
+// only while no watch runs: a watch that starts clears the evidence, and
+// a watch that stops afterwards does not bring it back.
+func TestInferencePoolView_AbsentEvidence(t *testing.T) {
+	var none *InferencePoolView
+	if none.absent() {
+		t.Fatal("no view wired is not evidence of absence")
+	}
+	v := &InferencePoolView{}
+	if v.absent() {
+		t.Fatal("a view that never ran has no evidence of absence")
+	}
+	v.confirmAbsent()
+	if !v.absent() || v.State() != PoolViewInactive {
+		t.Fatalf("after a read that found no CRD: absent=%v state=%v", v.absent(), v.State())
+	}
+	v.begin()
+	v.end()
+	if v.absent() {
+		t.Fatal("a watch that ran and stopped: the CRD was there, the earlier answer is void")
+	}
+	v.confirmAbsent()
+	v.begin()
+	if v.absent() {
+		t.Fatal("a running watch means the CRD exists")
+	}
+	v.confirmAbsent()
+	if v.absent() {
+		t.Fatal("a late report must not mark a running watch absent")
+	}
+	v.end()
+	if v.absent() {
+		t.Fatal("a watch that stopped is not evidence of absence: the CRD was there")
+	}
+	v.confirmAbsent()
+	if !v.absent() {
+		t.Fatal("a new read that finds no CRD is evidence again")
+	}
+	// A later read that finds the CRD, or fails, withdraws the evidence
+	// before any watch starts.
+	v.noteCRDRead(false)
+	if v.absent() {
+		t.Fatal("a later read that did not find the CRD absent must withdraw the evidence")
+	}
+}
+
+// The first read that finds no CRD wakes the reconciles that were
+// waiting for that evidence; repeats of the same answer do not.
+func TestInferencePoolView_AbsentEvidenceWakes(t *testing.T) {
+	v := &InferencePoolView{}
+	woken := func() bool {
+		all, _ := v.take()
+		return all
+	}
+	v.confirmAbsent()
+	if !woken() {
+		t.Fatal("the first evidence of absence must request a reconcile of every namespace")
+	}
+	v.confirmAbsent()
+	if woken() {
+		t.Fatal("a repeated answer must not request reconciles again")
+	}
+	v.noteCRDRead(false)
+	v.confirmAbsent()
+	if !woken() {
+		t.Fatal("evidence that returns after being withdrawn must wake again")
 	}
 }

@@ -97,6 +97,14 @@ type ThirdPartyWatch struct {
 	// confirms removal of a previously observed CRD generation. It is
 	// not called for an unservable CRD or an initial absent CRD.
 	OnRemoved func()
+	// OnAbsent is called for an auxiliary candidate after a CRD read,
+	// except the read that confirms the removal of a tracked generation,
+	// which is reported through OnRemoved instead. absent is true when
+	// the read succeeded and found no CRD while none was being tracked:
+	// positive evidence that the kind is not installed. It is false
+	// when the CRD was found (Ready or not), or the read failed and
+	// says nothing either way; both withdraw that evidence.
+	OnAbsent func(absent bool)
 }
 
 // WatchSupervisor runs third-party kinds in isolation from the manager's

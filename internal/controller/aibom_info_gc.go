@@ -61,10 +61,24 @@ func (r *AIBOMInfoGCReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		CreateFunc:  func(event.CreateEvent) bool { return false },
 		UpdateFunc:  func(event.UpdateEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },
-		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		DeleteFunc:  observeAIBOMDelete,
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("aibom-info-gc").
 		For(&aibomv1beta1.AIBOM{}, builder.WithPredicates(deletesOnly)).
 		Complete(r)
+}
+
+// observeAIBOMDelete releases what the workload reconcilers kept in
+// memory for the deleted AIBOM (the emission record, with any status
+// still owed), and lets the event through. It acts here and not in
+// Reconcile because the event names the exact object that went away:
+// by the time a reconcile runs, another AIBOM of the same name may
+// exist and have a record of its own.
+func observeAIBOMDelete(e event.DeleteEvent) bool {
+	// A typed nil inside the interface is not a deleted object either.
+	if a, ok := e.Object.(*aibomv1beta1.AIBOM); ok && a != nil {
+		forgetEmitted(client.ObjectKeyFromObject(a), a.UID)
+	}
+	return true
 }

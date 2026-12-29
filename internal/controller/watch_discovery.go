@@ -362,13 +362,24 @@ func (s *WatchSupervisor) readCRD(ctx context.Context, k *crdWorker, log logr.Lo
 			k.loggedAbsent = true
 			log.Info("CRD not installed; its watch starts when the CRD is installed and Established")
 		}
+		if w.OnAbsent != nil {
+			w.OnAbsent(true)
+		}
 		return false
 	case err != nil:
 		if ctx.Err() == nil {
 			// Not evidence of anything (A1): state unchanged, retried.
 			log.Info("CRD read failed; state unchanged, will retry", "err", err.Error())
 		}
+		if w.OnAbsent != nil {
+			w.OnAbsent(false)
+		}
 		return true
+	}
+	// The CRD exists, whatever comes of the readiness and mapping checks
+	// below: an earlier "not installed" no longer holds.
+	if w.OnAbsent != nil {
+		w.OnAbsent(false)
 	}
 
 	uid := u.GetUID()
