@@ -267,12 +267,12 @@ deployment chart, and each has a test.
 
 | Form | Example | Read for |
 |---|---|---|
-| The model as the image's first argument | `args: ["meta-llama/Llama-3.1-8B-Instruct"]` (vLLM `docs/deployment/docker.md`) | vLLM images, when the container sets no `command` |
-| A subcommand followed by the model | `command: ["vllm", "serve", "<model>", …]` (the production-stack chart), `ollama pull <model>`, `ollama run <model>`, `local-ai run <model>` | the runtime whose image matched |
+| The model as the image's first argument | `args: ["meta-llama/Llama-3.1-8B-Instruct"]` (vLLM `docs/deployment/docker.md`) | the images vLLM publishes (`vllm/vllm-openai`, `vllm/vllm-openai-<variant>`), whose entrypoint is `vllm serve`, when the container sets no `command` |
+| A subcommand followed by the model | `command: ["vllm", "serve", "<model>", …]` (the production-stack chart), `ollama pull <model>`, `ollama run <model>`, `local-ai run <model>` | the runtime whose image matched, and only where a command starts (after `exec`, `nohup`, a `VAR=value` assignment or a shell keyword such as `then`) |
 | A shell wrapper | `command: ["/bin/sh", "-c"]`, `args: ["vllm serve <model> --port 8000"]` (vLLM `docs/deployment/k8s.md`) | any container: the script is split into its commands, and the allowlisted flags and the forms in this table are read in each |
 | The container's `command` | `command: ["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "<model>"]` | any container: the allowlisted flags |
 | A post-start hook | `lifecycle.postStart.exec.command` running `ollama pull <model>` (the ollama-helm chart) | as a command or a shell script, above |
-| A runtime's own flags | llama.cpp `-m`, `-hf`, `-hfr`, `--hf-repo`, `-mu`, `--model-url`; Triton `--load-model` | that runtime only (`-m` is Python's module flag elsewhere) |
+| A runtime's own flags | llama.cpp `-m`, `-hf`, `-hfr`, `--hf-repo`, `-mu`, `--model-url`; Triton `--load-model` | that runtime only, and only on the runtime's own command line: after its binary (`llama-server`, `tritonserver`), or in `args` when the container sets no `command`. `-m` is also Python's module flag, curl's timeout and mkdir's mode |
 | A runtime's own variable | `MODEL_ID` for text-generation-inference and text-embeddings-inference | that runtime only, and not when the args already name the same model |
 
 `LLAMA_ARG_MODEL`, `LLAMA_ARG_HF_REPO` and `LLAMA_ARG_MODEL_URL` are on
@@ -292,6 +292,17 @@ What names nothing, by design:
   Kubernetes `$(VAR_NAME)` reference is expanded from `env` as in args.
 - A shell started with a script file (`sh /start.sh …`): the file
   decides what runs.
+- In a script: a redirection and its target (`2>&1`, `> /dev/null`),
+  the body of a here-document, a word with a brace expansion, text that
+  is an argument of another program (`echo ollama pull failed`,
+  `xargs ollama pull`).
+- The first argument of an image that is not one vLLM publishes, even
+  if the vLLM pattern matched it: such images are started with a whole
+  command line in `args`.
+
+Both branches of a conditional in a script are read (`if …; then vllm
+serve /models/m; else vllm serve org/m; fi` names both): the script does
+not say which one runs.
 - A runtime's own syntax in a container whose image did not match that
   runtime.
 - An Ollama workload that states no model: models pulled over its API

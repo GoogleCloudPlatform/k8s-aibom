@@ -204,8 +204,11 @@ All notable changes to k8s-aibom are documented here. The format follows
   - Triton: `--load-model`. LocalAI: `local-ai run <model>`.
 
   A runtime's own syntax is read only in a container whose image
-  matched that runtime, and a value the spec does not state (a shell
-  variable, a command substitution) names no model. New property
+  matched that runtime and only on that runtime's own command line
+  (`curl -m 5` in a llama.cpp container's script names nothing), a
+  subcommand only where a command starts, and the first-argument form
+  only for the images vLLM publishes. A value the spec does not state
+  (a shell variable, a command substitution) names no model. New property
   `k8s-aibom:identity:command` says which subcommand named the model.
   Documents of workloads started in these ways gain a model component
   and regenerate once on upgrade; others are unchanged. See "Model

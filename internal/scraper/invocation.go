@@ -19,6 +19,7 @@ package scraper
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -47,17 +48,26 @@ type invocation struct {
 	// locator returns the evidence locator for the claim found at the
 	// words i..j, described by what (a flag, or a subcommand).
 	locator func(i, j int, what string) string
-	// args is true for the container's own args list, where argModels
-	// already applied the configured flag allowlist.
-	args bool
-	// entrypoint is true when words are the args of a container that
-	// sets no command: they are passed to the image's entrypoint.
+	// argsFrom is the index of the first word that comes from the
+	// container's args list, where argModels already applied the
+	// configured flag allowlist; len(words) when none does.
+	argsFrom int
+	// entrypoint is true when the container sets no command: the words
+	// are arguments to the image's entrypoint, whatever that is.
 	entrypoint bool
 }
 
+// runtimeBinaries are the programs that take a runtime's own flags.
+var runtimeBinaries = map[string][]string{
+	"llama.cpp": {"llama-server", "llama-cli", "llama-completion", "server"},
+	"triton":    {"tritonserver"},
+}
+
 // runtimeFlags are flags that name a model for one runtime only. They
-// are too short or too generic to read in any container ("-m" is also
-// Python's module flag).
+// are too short or too generic to read in any command ("-m" is Python's
+// module flag, curl's timeout and mkdir's mode): they are read after one
+// of the runtime's binaries, or in the args of a container of that
+// runtime that sets no command.
 var runtimeFlags = map[string][]string{
 	"llama.cpp": {"-m", "-hf", "-hfr", "--hf-repo", "-mu", "--model-url"},
 	"triton":    {"--load-model"},
@@ -69,7 +79,8 @@ var runtimeFileFlags = map[string][]string{
 	"llama.cpp": {"-hff", "--hf-file"},
 }
 
-// runtimeSubcommands are "<binary> <subcommand> <model>" forms.
+// runtimeSubcommands are "<binary> <subcommand> <model>" forms, read
+// where a command starts.
 var runtimeSubcommands = map[string][]struct{ binary, sub string }{
 	"vllm":    {{"vllm", "serve"}},
 	"ollama":  {{"ollama", "pull"}, {"ollama", "run"}},
@@ -86,9 +97,13 @@ var runtimeEnvNames = map[string][]string{
 	"tei": {"MODEL_ID"},
 }
 
-// entrypointPositional lists the runtimes whose image entrypoint takes
-// the model as its first argument (vLLM's image runs "vllm serve").
-var entrypointPositional = map[string]bool{"vllm": true}
+// entrypointServesFirstArgument matches the images whose entrypoint is
+// "vllm serve", so that the first argument is the model: the images
+// vLLM publishes (docs/deployment/docker.md). Other images the vLLM
+// pattern matches are started with a whole command line in args
+// ("python -m vllm.entrypoints.api_server ..."), where the first
+// argument is a program.
+var entrypointServesFirstArgument = regexp.MustCompile(`^(?:docker\.io/)?vllm/vllm-openai(?:-[a-z0-9]+)?(?:[:@]|$)`)
 
 // revisionFlag pins the revision of a hub model (TGI, TEI, vLLM, Infinity).
 const revisionFlag = "--revision"
@@ -96,6 +111,7 @@ const revisionFlag = "--revision"
 // invocationModels returns the model claims of container c that
 // argModels and envVarModels do not make. runtime is the runtime its
 // image matched, or "". containerLocator is the path of the container.
+// claimed are the claims already made for the container.
 func invocationModels(c corev1.Container, runtime, containerLocator string, cfg *InferenceConfig, claimed []Component) []Component {
 	var out []Component
 	seen := map[string]bool{}
@@ -157,35 +173,40 @@ func invocationModels(c corev1.Container, runtime, containerLocator string, cfg 
 			}
 			return w[i], true
 		}
-		for i := 0; i < len(w); i++ {
+		start := commandStart(w)
+		// The runtime's own flags belong to the runtime's own program:
+		// the one this command starts, or the image's entrypoint.
+		ownProgram := runtime != "" && (inv.entrypoint ||
+			(start < len(w) && contains(runtimeBinaries[runtime], path.Base(w[start]))))
+		for i := start; i < len(w); i++ {
 			flag, joined, isJoined := strings.Cut(w[i], "=")
-			isRuntimeFlag := contains(runtimeFlags[runtime], flag)
+			isRuntimeFlag := ownProgram && contains(runtimeFlags[runtime], flag)
 			// The configured allowlist was applied to the args list by
-			// argModels; here it is applied to the other command lines.
-			isGlobalFlag := !inv.args && cfg.IsModelArgFlag(flag)
-			if isRuntimeFlag || isGlobalFlag {
-				if isJoined {
-					if joined != "" && !inv.unresolved[i] && !strings.HasPrefix(joined, "-") {
-						add(joined, inv.locator(i, i, flag+"="), map[string]string{"identity.argFlag": flag})
-					}
-				} else if v, ok := value(i + 1); ok {
-					add(v, inv.locator(i, i+1, flag), map[string]string{"identity.argFlag": flag})
-					i++
-				}
+			// argModels; here it is applied to the words before it.
+			isGlobalFlag := i < inv.argsFrom && cfg.IsModelArgFlag(flag)
+			if !isRuntimeFlag && !isGlobalFlag {
 				continue
 			}
-			for _, sc := range runtimeSubcommands[runtime] {
-				if path.Base(w[i]) != sc.binary || i+1 >= len(w) || w[i+1] != sc.sub {
-					continue
+			if isJoined {
+				if joined != "" && !inv.unresolved[i] && !strings.HasPrefix(joined, "-") {
+					add(joined, inv.locator(i, i, flag+"="), map[string]string{"identity.argFlag": flag})
 				}
-				if v, ok := value(i + 2); ok {
-					add(v, inv.locator(i, i+2, sc.binary+" "+sc.sub), map[string]string{"identity.command": sc.binary + " " + sc.sub})
+			} else if v, ok := value(i + 1); ok {
+				add(v, inv.locator(i, i+1, flag), map[string]string{"identity.argFlag": flag})
+				i++
+			}
+		}
+		// "<binary> <subcommand> <model>", where the command starts.
+		for _, sc := range runtimeSubcommands[runtime] {
+			if start+1 < len(w) && path.Base(w[start]) == sc.binary && w[start+1] == sc.sub {
+				if v, ok := value(start + 2); ok {
+					add(v, inv.locator(start, start+2, sc.binary+" "+sc.sub), map[string]string{"identity.command": sc.binary + " " + sc.sub})
 				}
 			}
 		}
-		// The image's entrypoint takes the model as its first argument.
-		if inv.entrypoint && entrypointPositional[runtime] && len(out) == first {
-			if v, ok := value(0); ok && !isSubcommandWord(runtime, v) {
+		// An image whose entrypoint serves its first argument.
+		if inv.entrypoint && runtime == "vllm" && entrypointServesFirstArgument.MatchString(c.Image) && len(out) == first {
+			if v, ok := value(0); ok && !isProgramWord(runtime, v) {
 				add(v, inv.locator(0, 0, "first argument"), map[string]string{"identity.command": "entrypoint"})
 			}
 		}
@@ -201,6 +222,44 @@ func invocationModels(c corev1.Container, runtime, containerLocator string, cfg 
 		}
 	}
 	return out
+}
+
+// commandWrappers are words that may stand before the program a simple
+// command runs: shell keywords left at the head of a command by the
+// script reader, and programs that run another program.
+var commandWrappers = map[string]bool{
+	"exec": true, "nohup": true, "time": true, "command": true, "env": true,
+	"then": true, "do": true, "else": true, "elif": true, "if": true, "while": true, "until": true, "!": true,
+}
+
+// commandStart returns the index of the program a simple command runs,
+// after wrappers and VAR=value assignments.
+func commandStart(words []string) int {
+	i := 0
+	for i < len(words) {
+		w := words[i]
+		if commandWrappers[w] || isAssignment(w) {
+			i++
+			continue
+		}
+		break
+	}
+	return i
+}
+
+// isAssignment reports whether w is a shell VAR=value word.
+func isAssignment(w string) bool {
+	name, _, ok := strings.Cut(w, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for i, r := range name {
+		if r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (i > 0 && r >= '0' && r <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // flagValue returns the stated value of the first of flags on the
@@ -244,9 +303,16 @@ func argModelIndexes(models []Component) []int {
 	return out
 }
 
-func isSubcommandWord(runtime, word string) bool {
+// isProgramWord reports whether word is a program or a subcommand and so
+// not a model: a shell, an interpreter, or the runtime's own binary or
+// subcommand.
+func isProgramWord(runtime, word string) bool {
+	base := path.Base(word)
+	if isShell([]string{word}) || strings.HasPrefix(base, "python") || base == "sleep" || base == "env" {
+		return true
+	}
 	for _, sc := range runtimeSubcommands[runtime] {
-		if word == sc.sub || path.Base(word) == sc.binary {
+		if word == sc.sub || base == sc.binary {
 			return true
 		}
 	}
@@ -263,49 +329,64 @@ func contains(list []string, s string) bool {
 }
 
 // containerInvocations returns the command lines container c runs: its
-// args, its command, the script of a shell wrapper, and its post-start
-// hook.
+// command followed by its args, or the script of a shell wrapper; and
+// its post-start hook.
 func containerInvocations(c corev1.Container, containerLocator string) []invocation {
 	var out []invocation
 	command := expandArgs(c.Command, c.Env)
 	args := expandArgs(c.Args, c.Env)
-	list := func(e expandedArgs, field string, isArgs bool) invocation {
-		un := make([]bool, len(e.args))
-		for i := range un {
-			un[i] = e.unresolved[i]
-		}
-		return invocation{
-			words: e.args, unresolved: un, args: isArgs,
-			entrypoint: isArgs && len(c.Command) == 0,
-			locator: func(i, j int, what string) string {
-				if i == j {
-					return fmt.Sprintf("%s.%s[%d](%s)", containerLocator, field, i, what)
-				}
-				return fmt.Sprintf("%s.%s[%d %d](%s)", containerLocator, field, i, j, what)
-			},
-		}
-	}
 	if script, field, idx, ok := shellScript(command.args, args.args); ok {
 		// The container runs a shell: what it starts is in the script.
 		out = append(out, scriptInvocations(script, fmt.Sprintf("%s.%s[%d]", containerLocator, field, idx))...)
-	} else if !isShell(command.args) {
+	} else if !isShell(command.args) && len(command.args)+len(args.args) > 0 {
 		// (A shell given a script file runs whatever the file says; its
 		// arguments are not a command line this can read.)
-		if len(args.args) > 0 {
-			out = append(out, list(args, "args", true))
+		n := len(command.args)
+		words := append(append([]string(nil), command.args...), args.args...)
+		unresolved := make([]bool, len(words))
+		for i := range words {
+			if i < n {
+				unresolved[i] = command.unresolved[i]
+			} else {
+				unresolved[i] = args.unresolved[i-n]
+			}
 		}
-		if len(command.args) > 0 {
-			out = append(out, list(command, "command", false))
+		at := func(i int) (string, int) {
+			if i < n {
+				return "command", i
+			}
+			return "args", i - n
 		}
+		out = append(out, invocation{
+			words: words, unresolved: unresolved, argsFrom: n, entrypoint: n == 0,
+			locator: func(i, j int, what string) string {
+				fi, ii := at(i)
+				fj, jj := at(j)
+				switch {
+				case i == j:
+					return fmt.Sprintf("%s.%s[%d](%s)", containerLocator, fi, ii, what)
+				case fi == fj:
+					return fmt.Sprintf("%s.%s[%d %d](%s)", containerLocator, fi, ii, jj, what)
+				default:
+					return fmt.Sprintf("%s.%s[%d] %s[%d](%s)", containerLocator, fi, ii, fj, jj, what)
+				}
+			},
+		})
 	}
 	if c.Lifecycle != nil && c.Lifecycle.PostStart != nil && c.Lifecycle.PostStart.Exec != nil {
 		hook := c.Lifecycle.PostStart.Exec.Command
 		base := containerLocator + ".lifecycle.postStart.exec.command"
 		if script, _, idx, ok := shellScript(hook, nil); ok {
 			out = append(out, scriptInvocations(script, fmt.Sprintf("%s[%d]", base, idx))...)
-		} else if len(hook) > 0 {
+		} else if len(hook) > 0 && !isShell(hook) {
+			// The kubelet does not expand $(VAR) in a hook's command: a
+			// word with a "$" is whatever the program makes of it.
+			unresolved := make([]bool, len(hook))
+			for i, w := range hook {
+				unresolved[i] = strings.Contains(w, "$")
+			}
 			out = append(out, invocation{
-				words: hook, unresolved: make([]bool, len(hook)),
+				words: hook, unresolved: unresolved, argsFrom: len(hook),
 				locator: func(i, j int, what string) string {
 					return fmt.Sprintf("%s[%d %d](%s)", base, i, j, what)
 				},
@@ -328,8 +409,9 @@ func isShell(command []string) bool {
 }
 
 // shellScript reports whether command followed by args is a shell
-// started with a script ("sh -c <script>"), and returns the script with
-// the field and index it was read from.
+// started with a script ("sh -c <script>", "bash -euo pipefail -c
+// <script>"), and returns the script with the field and index it was
+// read from.
 func shellScript(command, args []string) (script, field string, idx int, ok bool) {
 	if !isShell(command) {
 		return "", "", 0, false
@@ -340,16 +422,21 @@ func shellScript(command, args []string) (script, field string, idx int, ok bool
 		if !strings.HasPrefix(w, "-") {
 			return "", "", 0, false // a script file, not an inline script
 		}
-		if strings.HasPrefix(w, "--") || !strings.Contains(w, "c") {
+		if strings.HasPrefix(w, "--") {
 			continue
 		}
-		if i+1 >= len(all) {
-			return "", "", 0, false
+		if strings.Contains(w, "c") {
+			if i+1 >= len(all) {
+				return "", "", 0, false
+			}
+			if i+1 < len(command) {
+				return all[i+1], "command", i + 1, true
+			}
+			return all[i+1], "args", i + 1 - len(command), true
 		}
-		if i+1 < len(command) {
-			return all[i+1], "command", i + 1, true
+		if strings.HasSuffix(w, "o") {
+			i++ // "-o pipefail": the option's name follows
 		}
-		return all[i+1], "args", i + 1 - len(command), true
 	}
 	return "", "", 0, false
 }
@@ -357,8 +444,11 @@ func shellScript(command, args []string) (script, field string, idx int, ok bool
 // scriptInvocations splits a shell script into its simple commands. It
 // is a reader for the scripts deployment manifests carry ("vllm serve
 // <model> --port 8000", a wait loop followed by "ollama pull <model>"),
-// not a shell: a word with a variable, a command substitution or a glob
-// is marked unresolved and names nothing.
+// not a shell. A word with a variable, a command substitution, a glob or
+// a brace expansion is marked unresolved and names nothing; a
+// redirection and its target are dropped; the body of a here-document is
+// skipped. Both branches of a conditional are read: the script does not
+// say which one runs.
 func scriptInvocations(script, locator string) []invocation {
 	var out []invocation
 	var words []string
@@ -378,7 +468,7 @@ func scriptInvocations(script, locator string) []invocation {
 		if len(words) > 0 {
 			w, u := words, unresolved
 			out = append(out, invocation{
-				words: w, unresolved: u,
+				words: w, unresolved: u, argsFrom: len(w),
 				locator: func(_, _ int, what string) string {
 					return fmt.Sprintf("%s(script: %s)", locator, what)
 				},
@@ -387,6 +477,27 @@ func scriptInvocations(script, locator string) []invocation {
 		words, unresolved = nil, nil
 	}
 	r := []rune(script)
+	// readWord reads the word that starts at r[i] (after blanks) without
+	// adding it to the command, and returns it with the index after it.
+	readWord := func(i int) (string, int) {
+		for i < len(r) && (r[i] == ' ' || r[i] == '\t') {
+			i++
+		}
+		var b strings.Builder
+		for i < len(r) && !strings.ContainsRune(" \t\n;|&<>()", r[i]) {
+			if r[i] == '\'' || r[i] == '"' {
+				q := r[i]
+				for i++; i < len(r) && r[i] != q; i++ {
+					b.WriteRune(r[i])
+				}
+				i++
+				continue
+			}
+			b.WriteRune(r[i])
+			i++
+		}
+		return b.String(), i
+	}
 	for i := 0; i < len(r); i++ {
 		ch := r[i]
 		switch {
@@ -409,6 +520,44 @@ func scriptInvocations(script, locator string) []invocation {
 				i++
 			}
 			endCommand()
+		case ch == '<' || ch == '>':
+			// A redirection: a file descriptor number before it ("2>")
+			// is part of it, not a word, and its target is not an
+			// argument.
+			if inWord && strings.Trim(word.String(), "0123456789") == "" {
+				word.Reset()
+				inWord, bad = false, false
+			}
+			endWord()
+			heredoc := ch == '<' && i+1 < len(r) && r[i+1] == '<' && !(i+2 < len(r) && r[i+2] == '<')
+			for i+1 < len(r) && (r[i+1] == '<' || r[i+1] == '>' || r[i+1] == '&' || r[i+1] == '-') {
+				i++
+			}
+			target, next := readWord(i + 1)
+			i = next - 1
+			if heredoc && target != "" {
+				// Skip to the line that holds only the delimiter.
+				for i+1 < len(r) {
+					for i+1 < len(r) && r[i+1] != '\n' {
+						i++
+					}
+					if i+1 >= len(r) {
+						break
+					}
+					i++ // the newline
+					lineEnd := i + 1
+					for lineEnd < len(r) && r[lineEnd] != '\n' {
+						lineEnd++
+					}
+					if strings.TrimLeft(string(r[i+1:lineEnd]), "\t") == target {
+						i = lineEnd - 1
+						break
+					}
+				}
+			}
+		case (ch == '{' || ch == '}') && inWord:
+			bad = true // a brace expansion: /models/{a,b}
+			word.WriteRune(ch)
 		case ch == '\n' || ch == ';' || ch == '|' || ch == '&' || ch == '(' || ch == ')' || ch == '{' || ch == '}':
 			endCommand()
 		case ch == ' ' || ch == '\t':
