@@ -171,7 +171,7 @@ The image digest is printed in the release notes. Admission policies can verify 
 
 ### Verify it works in sixty seconds
 
-With the controller and kubectl plugin installed, create an opted-in namespace and deploy the [walkthrough's](docs/integrations/dependency-track.md#walkthrough) `chat` workload:
+With the controller and kubectl plugin installed, create an opted-in namespace and deploy a small real inference workload, the llama.cpp server with the 1 MB test model llama.cpp uses in its own tests:
 
 ```bash
 kubectl create namespace demo --dry-run=client -o yaml | kubectl apply -f -
@@ -190,14 +190,13 @@ spec:
       containers:
         - name: server
           image: ghcr.io/ggml-org/llama.cpp:server
-          command: ["sleep", "infinity"]
-          env: [{name: HF_MODEL_ID, value: ggml-org/gemma-3-1b-it-GGUF}]
+          args: ["--hf-repo", "ggml-org/models", "--hf-file", "tinyllamas/stories260K.gguf", "--host", "0.0.0.0", "--port", "8080"]
 EOF
 kubectl aibom summary -n demo
 kubectl aibom view apps-deployment-chat -n demo
 ```
 
-The container stays idle; no model is downloaded. Allow time for reconciliation and the image pull, then retry the view if needed. The CycloneDX 1.6 document contains the inferred `llama.cpp` runtime and `HF_MODEL_ID` model, the declared container digest and `pkg:oci` purl from pod status, and a `serialNumber` (v1.7.0+). See the [fixture](docs/integrations/fixtures/llama-cpp-chat.cdx.json) for the expected shape; namespace, digest, and serial number reflect your workload. Use `kubectl aibom view apps-deployment-chat -n demo --raw` for the canonical bytes when comparing with the fixture.
+The server downloads the model (about 1 MB) and starts on a CPU node within seconds; nothing here needs a GPU. Allow time for reconciliation and the image pull, then retry the view if needed. The CycloneDX 1.6 document contains the inferred `llama.cpp` runtime, the model `ggml-org/models` declared by `--hf-repo` with its file (`k8s-aibom:model:file`), the declared container digest and `pkg:oci` purl from pod status, and a `serialNumber`. Reading llama.cpp's own flags needs v1.8.0 or later; on v1.7.x the document has the runtime and the image but no model. Use `kubectl aibom view apps-deployment-chat -n demo --raw` for the canonical bytes. The [Dependency-Track walkthrough](docs/integrations/dependency-track.md#walkthrough) uses an idle variant of this workload and ships its document as a [fixture](docs/integrations/fixtures/llama-cpp-chat.cdx.json).
 
 ### Opt in a namespace
 
