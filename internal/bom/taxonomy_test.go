@@ -45,6 +45,8 @@ func TestPropertyName(t *testing.T) {
 		"dataset.path":                   "k8s-aibom:dataset:path",
 		"dependency.type":                "k8s-aibom:dependency:type",
 		"model.revision":                 "k8s-aibom:model:revision",
+		"model.file":                     "k8s-aibom:model:file",
+		"identity.command":               "k8s-aibom:identity:command",
 		"kserve.runtime.ref":             "k8s-aibom:kserve:runtime:ref",
 		"nim.storage.nimCache.profile":   "k8s-aibom:nim:storage:nimCache:profile",
 		"lws.size":                       "k8s-aibom:lws:size",

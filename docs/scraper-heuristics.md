@@ -258,6 +258,48 @@ from the arg locator to the variable.
 Confidence: `declared`. The workload owner explicitly invoked the runtime
 with this model identity.
 
+## Model claims via the runtime's own invocation
+
+The allowlisted flags above are read in the container's `args`. Runtimes
+are also started in ways that never put such a flag there. These forms
+are read as well; each is taken from the runtime's own documentation or
+deployment chart, and each has a test.
+
+| Form | Example | Read for |
+|---|---|---|
+| The model as the image's first argument | `args: ["meta-llama/Llama-3.1-8B-Instruct"]` (vLLM `docs/deployment/docker.md`) | vLLM images, when the container sets no `command` |
+| A subcommand followed by the model | `command: ["vllm", "serve", "<model>", …]` (the production-stack chart), `ollama pull <model>`, `ollama run <model>`, `local-ai run <model>` | the runtime whose image matched |
+| A shell wrapper | `command: ["/bin/sh", "-c"]`, `args: ["vllm serve <model> --port 8000"]` (vLLM `docs/deployment/k8s.md`) | any container: the script is split into its commands, and the allowlisted flags and the forms in this table are read in each |
+| The container's `command` | `command: ["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "<model>"]` | any container: the allowlisted flags |
+| A post-start hook | `lifecycle.postStart.exec.command` running `ollama pull <model>` (the ollama-helm chart) | as a command or a shell script, above |
+| A runtime's own flags | llama.cpp `-m`, `-hf`, `-hfr`, `--hf-repo`, `-mu`, `--model-url`; Triton `--load-model` | that runtime only (`-m` is Python's module flag elsewhere) |
+| A runtime's own variable | `MODEL_ID` for text-generation-inference and text-embeddings-inference | that runtime only, and not when the args already name the same model |
+
+`LLAMA_ARG_MODEL`, `LLAMA_ARG_HF_REPO` and `LLAMA_ARG_MODEL_URL` are on
+the `modelEnvVarNames` allowlist (llama.cpp reads every flag from an
+`LLAMA_ARG_*` variable).
+
+A model read from a subcommand or the entrypoint carries
+`identity.command` (`vllm serve`, `ollama pull`, `entrypoint`). When the
+same command line pins a revision (`--revision`) or names a file
+(llama.cpp `--hf-file`, `-hff`) and names exactly one model, that model
+carries `model.revision` or `model.file`.
+
+What names nothing, by design:
+
+- A word with a shell variable, a command substitution or a glob
+  (`vllm serve $MODEL`): the spec does not state the value. A
+  Kubernetes `$(VAR_NAME)` reference is expanded from `env` as in args.
+- A shell started with a script file (`sh /start.sh …`): the file
+  decides what runs.
+- A runtime's own syntax in a container whose image did not match that
+  runtime.
+- An Ollama workload that states no model: models pulled over its API
+  after start are not in the workload.
+
+Confidence: `declared`, except the runtime's own variable, which is
+`inferred` like every model read from an environment variable.
+
 ## Model claims via volume mounts
 
 **Rule.** Container volume mounts whose `mountPath` matches one of the
@@ -271,6 +313,13 @@ Boundary match: `/models` matches `/models` and `/models/llama` but NOT
 
 Confidence: `inferred`. A volume mounted at `/models` is conventionally
 model weights, but the controller cannot verify the volume contents.
+
+One runtime's own model directory is read for that runtime only:
+Ollama's store at `/root/.ollama` or wherever `OLLAMA_MODELS` in the
+container's `env` points, and `/data` for
+text-generation-inference, text-embeddings-inference and Infinity (the
+cache directory their documentation mounts a volume at). `/data` under
+any other image is not a model path.
 
 ## Model claims via annotations
 

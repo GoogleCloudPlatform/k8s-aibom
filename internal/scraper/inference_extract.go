@@ -681,8 +681,9 @@ func (s *InferenceSpecScraper) extractVolumeMountModelsAt(specLocator string, c 
 	if init {
 		listKey = "initContainers"
 	}
+	runtime, _ := cfg.DetectRuntime(c.Image)
 	for mIdx, m := range c.VolumeMounts {
-		if !cfg.IsModelVolumePath(m.MountPath) {
+		if !cfg.IsModelVolumePath(m.MountPath) && !isRuntimeModelPath(runtime, m.MountPath, c.Env) {
 			continue
 		}
 		sourceName, sourceKind := lookupVolumeSource(m.Name, volumes)
