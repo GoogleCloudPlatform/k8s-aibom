@@ -529,7 +529,7 @@ func scriptInvocations(script, locator string) []invocation {
 				inWord, bad = false, false
 			}
 			endWord()
-			heredoc := ch == '<' && i+1 < len(r) && r[i+1] == '<' && !(i+2 < len(r) && r[i+2] == '<')
+			heredoc := ch == '<' && i+1 < len(r) && r[i+1] == '<' && (i+2 >= len(r) || r[i+2] != '<')
 			for i+1 < len(r) && (r[i+1] == '<' || r[i+1] == '>' || r[i+1] == '&' || r[i+1] == '-') {
 				i++
 			}
