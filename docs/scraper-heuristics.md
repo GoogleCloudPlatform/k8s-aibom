@@ -268,7 +268,7 @@ deployment chart, and each has a test.
 | Form | Example | Read for |
 |---|---|---|
 | The model as the image's first argument | `args: ["meta-llama/Llama-3.1-8B-Instruct"]` (vLLM `docs/deployment/docker.md`) | the images vLLM publishes (`vllm/vllm-openai`, `vllm/vllm-openai-<variant>`), whose entrypoint is `vllm serve`, when the container sets no `command` |
-| A subcommand followed by the model | `command: ["vllm", "serve", "<model>", …]` (the production-stack chart), `ollama pull <model>`, `ollama run <model>`, `local-ai run <model>` | the runtime whose image matched, and only where a command starts (after `exec`, `nohup`, a `VAR=value` assignment or a shell keyword such as `then`) |
+| A subcommand followed by the model | `command: ["vllm", "serve", "<model>", …]` (the production-stack chart; also the llm-d images, which are vLLM builds), `ollama pull <model>`, `ollama run <model>`, `local-ai run <model>` | the runtime whose image matched, and only where a command starts (after `exec`, `nohup`, `timeout <duration>`, a `VAR=value` assignment or a shell keyword such as `then`) |
 | A shell wrapper | `command: ["/bin/sh", "-c"]`, `args: ["vllm serve <model> --port 8000"]` (vLLM `docs/deployment/k8s.md`) | any container: the script is split into its commands, and the allowlisted flags and the forms in this table are read in each |
 | The container's `command` | `command: ["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "<model>"]` | any container: the allowlisted flags |
 | A post-start hook | `lifecycle.postStart.exec.command` running `ollama pull <model>` (the ollama-helm chart) | as a command or a shell script, above |
@@ -288,8 +288,11 @@ carries `model.revision` or `model.file`.
 What names nothing, by design:
 
 - A word with a shell variable, a command substitution or a glob
-  (`vllm serve $MODEL`): the spec does not state the value. A
-  Kubernetes `$(VAR_NAME)` reference is expanded from `env` as in args.
+  (`vllm serve $MODEL`, `-m /models/model-Q[45]_K_M.gguf`): the spec
+  does not state the value. A Kubernetes `$(VAR_NAME)` reference is
+  expanded from `env` as in args; one whose value the spec does not
+  state names nothing, in quotes or not, because the kubelet expands it
+  before the shell reads the script.
 - A shell started with a script file (`sh /start.sh …`): the file
   decides what runs.
 - In a script: a redirection and its target (`2>&1`, `> /dev/null`),
@@ -299,14 +302,18 @@ What names nothing, by design:
 - The first argument of an image that is not one vLLM publishes, even
   if the vLLM pattern matched it: such images are started with a whole
   command line in `args`.
+- A runtime's own syntax in a container whose image did not match that
+  runtime, or in `args` that begin with another program (`args:
+  [python3, -m, http.server]`).
+- A flag or a subcommand among the arguments of `echo`, `printf` or
+  `logger`.
+- `*` as a model: it is Triton's "load every model" (`--load-model=*`).
+- An Ollama workload that states no model: models pulled over its API
+  after start are not in the workload.
 
 Both branches of a conditional in a script are read (`if …; then vllm
 serve /models/m; else vllm serve org/m; fi` names both): the script does
 not say which one runs.
-- A runtime's own syntax in a container whose image did not match that
-  runtime.
-- An Ollama workload that states no model: models pulled over its API
-  after start are not in the workload.
 
 Confidence: `declared`, except the runtime's own variable, which is
 `inferred` like every model read from an environment variable.

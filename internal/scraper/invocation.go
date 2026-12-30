@@ -83,6 +83,7 @@ var runtimeFileFlags = map[string][]string{
 // where a command starts.
 var runtimeSubcommands = map[string][]struct{ binary, sub string }{
 	"vllm":    {{"vllm", "serve"}},
+	"llm-d":   {{"vllm", "serve"}}, // the llm-d images are vLLM builds
 	"ollama":  {{"ollama", "pull"}, {"ollama", "run"}},
 	"localai": {{"local-ai", "run"}},
 }
@@ -148,7 +149,8 @@ func invocationModels(c corev1.Container, runtime, containerLocator string, cfg 
 	}
 	add := func(name, locator string, props map[string]string) {
 		name = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(name, "\n", " "), "\r", " "))
-		if name == "" || seen[name+"\x00"+locator] {
+		// "*" is Triton's "load every model", and a glob anywhere else.
+		if name == "" || name == "*" || seen[name+"\x00"+locator] {
 			return
 		}
 		seen[name+"\x00"+locator] = true
@@ -176,14 +178,19 @@ func invocationModels(c corev1.Container, runtime, containerLocator string, cfg 
 		start := commandStart(w)
 		// The runtime's own flags belong to the runtime's own program:
 		// the one this command starts, or the image's entrypoint.
-		ownProgram := runtime != "" && (inv.entrypoint ||
-			(start < len(w) && contains(runtimeBinaries[runtime], path.Base(w[start]))))
+		// Args that begin with a program ("python3 -m http.server" on an
+		// image without an entrypoint) are a command line of their own.
+		ownProgram := runtime != "" && start < len(w) &&
+			(contains(runtimeBinaries[runtime], path.Base(w[start])) ||
+				(inv.entrypoint && start == 0 && strings.HasPrefix(w[0], "-")))
+		// Words after a program that only prints them are text.
+		prints := start < len(w) && textPrograms[path.Base(w[start])]
 		for i := start; i < len(w); i++ {
 			flag, joined, isJoined := strings.Cut(w[i], "=")
 			isRuntimeFlag := ownProgram && contains(runtimeFlags[runtime], flag)
 			// The configured allowlist was applied to the args list by
 			// argModels; here it is applied to the words before it.
-			isGlobalFlag := i < inv.argsFrom && cfg.IsModelArgFlag(flag)
+			isGlobalFlag := i < inv.argsFrom && !prints && cfg.IsModelArgFlag(flag)
 			if !isRuntimeFlag && !isGlobalFlag {
 				continue
 			}
@@ -232,6 +239,13 @@ var commandWrappers = map[string]bool{
 	"then": true, "do": true, "else": true, "elif": true, "if": true, "while": true, "until": true, "!": true,
 }
 
+// textPrograms print their arguments: a flag or a subcommand among them
+// is text ("echo --model must be set").
+var textPrograms = map[string]bool{"echo": true, "printf": true, "logger": true}
+
+// durationWord matches the time limit "timeout" takes before its command.
+var durationWord = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?[smhd]?$`)
+
 // commandStart returns the index of the program a simple command runs,
 // after wrappers and VAR=value assignments.
 func commandStart(words []string) int {
@@ -240,6 +254,17 @@ func commandStart(words []string) int {
 		w := words[i]
 		if commandWrappers[w] || isAssignment(w) {
 			i++
+			continue
+		}
+		if path.Base(w) == "timeout" {
+			// timeout [options] <duration> <command>
+			i++
+			for i < len(words) && strings.HasPrefix(words[i], "-") {
+				i++
+			}
+			if i < len(words) && durationWord.MatchString(words[i]) {
+				i++
+			}
 			continue
 		}
 		break
@@ -426,13 +451,17 @@ func shellScript(command, args []string) (script, field string, idx int, ok bool
 			continue
 		}
 		if strings.Contains(w, "c") {
-			if i+1 >= len(all) {
+			i++
+			if i < len(all) && all[i] == "--" {
+				i++ // "bash -c -- <script>"
+			}
+			if i >= len(all) {
 				return "", "", 0, false
 			}
-			if i+1 < len(command) {
-				return all[i+1], "command", i + 1, true
+			if i < len(command) {
+				return all[i], "command", i, true
 			}
-			return all[i+1], "args", i + 1 - len(command), true
+			return all[i], "args", i - len(command), true
 		}
 		if strings.HasSuffix(w, "o") {
 			i++ // "-o pipefail": the option's name follows
@@ -445,9 +474,10 @@ func shellScript(command, args []string) (script, field string, idx int, ok bool
 // is a reader for the scripts deployment manifests carry ("vllm serve
 // <model> --port 8000", a wait loop followed by "ollama pull <model>"),
 // not a shell. A word with a variable, a command substitution, a glob or
-// a brace expansion is marked unresolved and names nothing; a
-// redirection and its target are dropped; the body of a here-document is
-// skipped. Both branches of a conditional are read: the script does not
+// a brace expansion is marked unresolved and names nothing, as is one
+// with an escaped "$"; a redirection and its target are dropped; the
+// body of a here-document is skipped; an escaped quote inside double
+// quotes does not end the string. Both branches of a conditional are read: the script does not
 // say which one runs.
 func scriptInvocations(script, locator string) []invocation {
 	var out []invocation
@@ -504,17 +534,57 @@ func scriptInvocations(script, locator string) []invocation {
 		case ch == '\\' && i+1 < len(r):
 			i++
 			if r[i] != '\n' { // a backslash-newline joins two lines
+				if r[i] == '$' || r[i] == '`' {
+					bad = true // a literal "$NAME" is not a model either
+				}
 				word.WriteRune(r[i])
 				inWord = true
 			}
 		case ch == '\'' || ch == '"':
 			inWord = true
 			for i++; i < len(r) && r[i] != ch; i++ {
+				if ch == '"' && r[i] == '\\' && i+1 < len(r) {
+					i++ // \" does not end the string
+					if r[i] == '$' || r[i] == '`' {
+						bad = true
+					}
+					word.WriteRune(r[i])
+					continue
+				}
 				if ch == '"' && (r[i] == '$' || r[i] == '`') {
+					bad = true
+				}
+				// A Kubernetes $(VAR) the spec does not state is still
+				// here as written, whatever the quoting: the kubelet
+				// expands it before the shell sees the script.
+				if r[i] == '$' && i+1 < len(r) && r[i+1] == '(' {
 					bad = true
 				}
 				word.WriteRune(r[i])
 			}
+		case ch == '$' && i+1 < len(r) && r[i+1] == '(', ch == '`':
+			// A command substitution is part of the word it stands in:
+			// what follows it does not start a command.
+			inWord, bad = true, true
+			if ch == '`' {
+				i++
+				for i < len(r) && r[i] != '`' {
+					i++
+				}
+			} else {
+				depth := 0
+				for ; i < len(r); i++ {
+					if r[i] == '(' {
+						depth++
+					} else if r[i] == ')' {
+						depth--
+						if depth == 0 {
+							break
+						}
+					}
+				}
+			}
+			word.WriteString("$()")
 		case ch == '#' && !inWord:
 			for i < len(r) && r[i] != '\n' {
 				i++
@@ -563,8 +633,8 @@ func scriptInvocations(script, locator string) []invocation {
 		case ch == ' ' || ch == '\t':
 			endWord()
 		default:
-			if ch == '$' || ch == '`' || ch == '*' || ch == '?' {
-				bad = true
+			if ch == '$' || ch == '*' || ch == '?' || ch == '[' || ch == ']' {
+				bad = true // a variable or a glob
 			}
 			word.WriteRune(ch)
 			inWord = true
