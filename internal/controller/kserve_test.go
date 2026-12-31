@@ -139,6 +139,51 @@ func TestIntegration_KServeInferenceService_NoSignal_NoAIBOM(t *testing.T) {
 	}
 }
 
+// TestIntegration_KServeInferenceService_FrameworkPredictor covers the
+// framework-specific predictor form, spec.predictor.sklearn.storageUri,
+// which declares the runtime by the name of the field.
+func TestIntegration_KServeInferenceService_FrameworkPredictor(t *testing.T) {
+	env := startEnvTest(t)
+	ctx := context.Background()
+
+	nsName := "prod-kserve-framework"
+	isvcName := "sklearn-iris"
+
+	mustCreateOptedInNamespace(t, env.k8sClient, ctx, nsName)
+	u := minimalUnstructuredISVC(nsName, isvcName)
+	_ = unstructured.SetNestedField(u.Object, "gs://kfserving-examples/models/sklearn/1.0/model",
+		"spec", "predictor", "sklearn", "storageUri")
+	mustCreate(t, env.k8sClient, ctx, u)
+
+	aibomKey := types.NamespacedName{
+		Name:      AIBOMNameForWorkload("serving.kserve.io", "InferenceService", isvcName),
+		Namespace: nsName,
+	}
+	var got aibomv1beta1.AIBOM
+	eventually(t, 30*time.Second, 200*time.Millisecond, func() error {
+		if err := env.k8sClient.Get(ctx, aibomKey, &got); err != nil {
+			return fmt.Errorf("get AIBOM %s: %w", aibomKey, err)
+		}
+		if got.Status.Summary == nil {
+			return errors.New("status.summary not yet populated")
+		}
+		return nil
+	})
+
+	if got.Status.Summary.Runtime == nil {
+		t.Fatal("Summary.Runtime is nil; expected sklearn from spec.predictor.sklearn")
+	}
+	if got.Status.Summary.Runtime.Name != "sklearn" {
+		t.Errorf("Runtime.Name = %q, want %q", got.Status.Summary.Runtime.Name, "sklearn")
+	}
+	if got.Status.Summary.Runtime.Confidence != "declared" {
+		t.Errorf("Runtime.Confidence = %q, want %q", got.Status.Summary.Runtime.Confidence, "declared")
+	}
+	if len(got.Status.Summary.Models) != 1 {
+		t.Errorf("Summary.Models = %+v, want the one model from storageUri", got.Status.Summary.Models)
+	}
+}
+
 // kserveInferenceService returns a populated InferenceService
 // *unstructured.Unstructured ready for creation in envtest. Sets the
 // two main fields the scraper extracts.

@@ -197,6 +197,10 @@ priority over adapter-only components. Omitted components are counted as
 | `spec.predictor.model.runtime` | Recorded as `k8s-aibom:kserve:runtime:ref` property (not followed in v1) |
 | `spec.predictor.model.storageUri` | ML-model Component identity |
 | `spec.predictor.model.args`, `spec.predictor.model.env` | ML-model Components through the arg-flag and env-name allowlists (for example `--model_id` for the HuggingFace runtime); `$(VAR_NAME)` in args expands from `env` |
+| `spec.predictor.<framework>` (`sklearn`, `xgboost`, `tensorflow`, `pytorch`, `triton`, `onnx`, `huggingface`, `pmml`, `lightgbm`, `paddle`) | Runtime application Component named after the field, for an InferenceService written in the framework-specific form |
+| `spec.predictor.<framework>.runtimeVersion` | Runtime Component version |
+| `spec.predictor.<framework>.storageUri` | ML-model Component identity |
+| `spec.predictor.<framework>.args`, `spec.predictor.<framework>.env` | ML-model Components, as for `spec.predictor.model` |
 | `spec.predictor.serviceAccountName` | Recorded as `k8s-aibom:kserve:serviceAccountName` property |
 | `metadata.annotations` (`model.k8saibom.dev/*`) | Additional ML-model Components |
 

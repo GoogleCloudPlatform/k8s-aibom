@@ -530,3 +530,162 @@ func TestKServeInferenceServiceScraper_WrongTypeRecorded(t *testing.T) {
 		}
 	})
 }
+
+// The framework-specific predictor form (spec.predictor.sklearn and its
+// siblings) declares the same facts as spec.predictor.model: the field
+// name is the runtime, runtimeVersion its version, storageUri the model.
+func TestKServeInferenceServiceScraper_FrameworkPredictor(t *testing.T) {
+	kind := WorkloadKind{Group: "serving.kserve.io", Version: "v1beta1", Kind: "InferenceService"}
+
+	for _, framework := range kserveFrameworkPredictors {
+		t.Run(framework, func(t *testing.T) {
+			u := minimalKServeISVC("ns", "isvc")
+			_ = unstructured.SetNestedField(u.Object, "gs://bucket/"+framework, "spec", "predictor", framework, "storageUri")
+			_ = unstructured.SetNestedField(u.Object, "1.2.3", "spec", "predictor", framework, "runtimeVersion")
+			_ = unstructured.SetNestedField(u.Object, "kserve-sa", "spec", "predictor", "serviceAccountName")
+
+			got, err := newKServeScraper().Scrape(context.Background(), Workload{Kind: kind, Object: u}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Errors) != 0 {
+				t.Errorf("errors = %v, want none", got.Errors)
+			}
+			if len(got.Components) != 2 {
+				t.Fatalf("len(Components) = %d, want 2 (runtime and model): %+v", len(got.Components), got.Components)
+			}
+			runtime := findComponent(t, got.Components, func(c Component) bool {
+				return c.Type == ComponentApplication && c.Name == framework
+			})
+			if runtime.Version != "1.2.3" {
+				t.Errorf("runtime.Version = %q, want 1.2.3", runtime.Version)
+			}
+			if runtime.Confidence != ConfidenceDeclared || runtime.Evidence.Source != SourceCRDField {
+				t.Errorf("runtime confidence/source = %q/%q, want declared/crd field", runtime.Confidence, runtime.Evidence.Source)
+			}
+			if want := "spec.predictor." + framework; runtime.Evidence.Locator != want {
+				t.Errorf("runtime locator = %q, want %q", runtime.Evidence.Locator, want)
+			}
+			if want := "kserve.predictor." + framework; runtime.Properties["runtime.source"] != want {
+				t.Errorf("runtime.source = %q, want %q", runtime.Properties["runtime.source"], want)
+			}
+			if runtime.Properties["runtime.name"] != framework {
+				t.Errorf("runtime.name = %q, want %q", runtime.Properties["runtime.name"], framework)
+			}
+			model := findComponent(t, got.Components, func(c Component) bool {
+				return c.Type == ComponentMLModel && c.Name == "gs://bucket/"+framework
+			})
+			if want := "spec.predictor." + framework + ".storageUri"; model.Evidence.Locator != want {
+				t.Errorf("model locator = %q, want %q", model.Evidence.Locator, want)
+			}
+			if model.Confidence != ConfidenceDeclared {
+				t.Errorf("model.Confidence = %q, want %q", model.Confidence, ConfidenceDeclared)
+			}
+			for _, c := range got.Components {
+				if c.Properties["kserve.serviceAccountName"] != "kserve-sa" {
+					t.Errorf("%s %q: serviceAccountName property = %q, want kserve-sa",
+						c.Type, c.Name, c.Properties["kserve.serviceAccountName"])
+				}
+			}
+			if got.Confidence != ConfidenceDeclared {
+				t.Errorf("workload Confidence = %q, want %q", got.Confidence, ConfidenceDeclared)
+			}
+		})
+	}
+
+	// The HuggingFace runtime is told its Hub model through an arg, with
+	// or without a storageUri, in this form as in spec.predictor.model.
+	t.Run("args and env", func(t *testing.T) {
+		u := minimalKServeISVC("ns", "isvc")
+		_ = unstructured.SetNestedSlice(u.Object,
+			[]interface{}{"--model_name=bert", "--model_id=$(ID)"},
+			"spec", "predictor", "huggingface", "args")
+		_ = unstructured.SetNestedSlice(u.Object,
+			[]interface{}{map[string]interface{}{"name": "ID", "value": "google-bert/bert-base-uncased"}},
+			"spec", "predictor", "huggingface", "env")
+
+		got, err := newKServeScraper().Scrape(context.Background(), Workload{Kind: kind, Object: u}, DefaultV1Config())
+		if err != nil {
+			t.Fatal(err)
+		}
+		model := findComponent(t, got.Components, func(c Component) bool {
+			return c.Type == ComponentMLModel
+		})
+		if model.Name != "google-bert/bert-base-uncased" {
+			t.Errorf("model = %q, want google-bert/bert-base-uncased", model.Name)
+		}
+		if want := "spec.predictor.huggingface.args[1](--model_id=)"; model.Evidence.Locator != want {
+			t.Errorf("model locator = %q, want %q", model.Evidence.Locator, want)
+		}
+	})
+
+	// A predictor with no storageUri still names its runtime.
+	t.Run("runtime only", func(t *testing.T) {
+		u := minimalKServeISVC("ns", "isvc")
+		_ = unstructured.SetNestedMap(u.Object, map[string]interface{}{}, "spec", "predictor", "triton")
+
+		got, err := newKServeScraper().Scrape(context.Background(), Workload{Kind: kind, Object: u}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Components) != 1 || got.Components[0].Type != ComponentApplication ||
+			got.Components[0].Name != "triton" || got.Components[0].Version != "" {
+			t.Errorf("components = %+v, want the triton runtime alone, without a version", got.Components)
+		}
+	})
+
+	// Fields of the predictor that are not frameworks name no runtime.
+	t.Run("other predictor fields", func(t *testing.T) {
+		u := minimalKServeISVC("ns", "isvc")
+		_ = unstructured.SetNestedField(u.Object, int64(2), "spec", "predictor", "minReplicas")
+		_ = unstructured.SetNestedField(u.Object, "gs://bucket/model", "spec", "predictor", "custom", "storageUri")
+
+		got, err := newKServeScraper().Scrape(context.Background(), Workload{Kind: kind, Object: u}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Components) != 0 || len(got.Errors) != 0 {
+			t.Errorf("components = %+v, errors = %v, want neither", got.Components, got.Errors)
+		}
+	})
+
+	t.Run("wrong types recorded", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			value       interface{}
+			path        []string
+			wantErr     string
+			wantRuntime bool
+		}{
+			{"framework not an object", "gs://bucket/model", []string{"spec", "predictor", "sklearn"},
+				"spec.predictor.sklearn: not an object; skipped", false},
+			{"storageUri not a string", int64(7), []string{"spec", "predictor", "sklearn", "storageUri"},
+				"spec.predictor.sklearn.storageUri: not a string (int64); skipped", true},
+			{"runtimeVersion not a string", int64(2), []string{"spec", "predictor", "sklearn", "runtimeVersion"},
+				"spec.predictor.sklearn.runtimeVersion: not a string (int64); skipped", true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				u := minimalKServeISVC("ns", "isvc")
+				_ = unstructured.SetNestedField(u.Object, tc.value, tc.path...)
+
+				got, err := newKServeScraper().Scrape(context.Background(), Workload{Kind: kind, Object: u}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(got.Errors) != 1 || got.Errors[0].Error() != tc.wantErr {
+					t.Errorf("errors = %v, want exactly %q", got.Errors, tc.wantErr)
+				}
+				var runtime, model bool
+				for _, c := range got.Components {
+					runtime = runtime || (c.Type == ComponentApplication && c.Name == "sklearn")
+					model = model || c.Type == ComponentMLModel
+				}
+				if runtime != tc.wantRuntime || model {
+					t.Errorf("runtime = %v (want %v), model = %v (want false): %+v",
+						runtime, tc.wantRuntime, model, got.Components)
+				}
+			})
+		}
+	})
+}
