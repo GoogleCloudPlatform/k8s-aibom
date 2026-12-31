@@ -649,6 +649,24 @@ func TestKServeInferenceServiceScraper_FrameworkPredictor(t *testing.T) {
 		}
 	})
 
+	// A framework field of the wrong type is not a second predictor.
+	t.Run("model beside a framework of the wrong type", func(t *testing.T) {
+		u := minimalKServeISVC("ns", "isvc")
+		_ = unstructured.SetNestedField(u.Object, "gs://bucket/model", "spec", "predictor", "model", "storageUri")
+		_ = unstructured.SetNestedField(u.Object, "oops", "spec", "predictor", "sklearn")
+
+		got, err := newKServeScraper().Scrape(context.Background(), Workload{Kind: kind, Object: u}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Components) != 1 || got.Components[0].Name != "gs://bucket/model" {
+			t.Errorf("components = %+v, want the model from spec.predictor.model", got.Components)
+		}
+		if want := "spec.predictor.sklearn: not an object; skipped"; len(got.Errors) != 1 || got.Errors[0].Error() != want {
+			t.Errorf("errors = %v, want exactly %q", got.Errors, want)
+		}
+	})
+
 	t.Run("wrong types recorded", func(t *testing.T) {
 		cases := []struct {
 			name        string
@@ -688,4 +706,51 @@ func TestKServeInferenceServiceScraper_FrameworkPredictor(t *testing.T) {
 			})
 		}
 	})
+}
+
+// KServe allows one predictor. With more than one set, none of them is
+// recorded, the conflict is an error, and annotation models are kept.
+func TestKServeInferenceServiceScraper_ConflictingPredictors(t *testing.T) {
+	kind := WorkloadKind{Group: "serving.kserve.io", Version: "v1beta1", Kind: "InferenceService"}
+	model := map[string]interface{}{
+		"modelFormat": map[string]interface{}{"name": "triton"},
+		"storageUri":  "gs://bucket/triton",
+	}
+	framework := func(name string) map[string]interface{} {
+		return map[string]interface{}{"storageUri": "gs://bucket/" + name}
+	}
+	cases := []struct {
+		name      string
+		predictor map[string]interface{}
+		wantErr   string
+	}{
+		{"model and a framework",
+			map[string]interface{}{"model": model, "sklearn": framework("sklearn")},
+			"spec.predictor: more than one predictor set (model, sklearn); skipped"},
+		{"two frameworks",
+			map[string]interface{}{"xgboost": framework("xgboost"), "sklearn": framework("sklearn")},
+			"spec.predictor: more than one predictor set (sklearn, xgboost); skipped"},
+		{"model and an empty framework",
+			map[string]interface{}{"model": model, "triton": map[string]interface{}{}},
+			"spec.predictor: more than one predictor set (model, triton); skipped"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := minimalKServeISVC("ns", "isvc")
+			u.SetAnnotations(map[string]string{"model.k8saibom.dev/primary": "annotated-model"})
+			_ = unstructured.SetNestedMap(u.Object, tc.predictor, "spec", "predictor")
+
+			got, err := newKServeScraper().Scrape(context.Background(), Workload{Kind: kind, Object: u}, DefaultV1Config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Errors) != 1 || got.Errors[0].Error() != tc.wantErr {
+				t.Errorf("errors = %v, want exactly %q", got.Errors, tc.wantErr)
+			}
+			if len(got.Components) != 1 || got.Components[0].Type != ComponentMLModel ||
+				got.Components[0].Evidence.Source != SourceWorkloadAnnotation {
+				t.Errorf("components = %+v, want only the model from the annotation", got.Components)
+			}
+		})
+	}
 }

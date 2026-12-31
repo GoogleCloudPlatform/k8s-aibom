@@ -204,6 +204,12 @@ priority over adapter-only components. Omitted components are counted as
 | `spec.predictor.serviceAccountName` | Recorded as `k8s-aibom:kserve:serviceAccountName` property |
 | `metadata.annotations` (`model.k8saibom.dev/*`) | Additional ML-model Components |
 
+KServe allows one predictor. When more than one of `spec.predictor.model`
+and the framework fields is set, the conflict is recorded as an
+extraction error and none of them is read; models from annotations are
+kept. Without such an annotation there is nothing left to record, and
+the InferenceService gets no AIBOM.
+
 **Test-only minimal CRD:** [`config/crd/external/serving.kserve.io_inferenceservices.yaml`](https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/config/crd/external/serving.kserve.io_inferenceservices.yaml)
 
 **Upgrade obligations.** A KServe upgrade that introduces v1beta2 or

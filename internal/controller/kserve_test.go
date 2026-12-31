@@ -184,6 +184,64 @@ func TestIntegration_KServeInferenceService_FrameworkPredictor(t *testing.T) {
 	}
 }
 
+// TestIntegration_KServeInferenceService_ConflictingPredictors covers an
+// InferenceService that sets more than one predictor: the summary names
+// no runtime and only the annotation's model, not one predictor's model
+// under another's runtime.
+func TestIntegration_KServeInferenceService_ConflictingPredictors(t *testing.T) {
+	env := startEnvTest(t)
+	ctx := context.Background()
+
+	nsName := "prod-kserve-conflict"
+	mustCreateOptedInNamespace(t, env.k8sClient, ctx, nsName)
+
+	cases := []struct {
+		name   string
+		fields []string
+	}{
+		{"model-and-sklearn", []string{"model", "sklearn"}},
+		{"sklearn-and-xgboost", []string{"sklearn", "xgboost"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := minimalUnstructuredISVC(nsName, tc.name)
+			u.SetAnnotations(map[string]string{"model.k8saibom.dev/primary": "annotated-model"})
+			for _, field := range tc.fields {
+				_ = unstructured.SetNestedField(u.Object, "gs://bucket/"+field, "spec", "predictor", field, "storageUri")
+				if field == "model" {
+					_ = unstructured.SetNestedField(u.Object, "triton", "spec", "predictor", "model", "modelFormat", "name")
+				}
+			}
+			mustCreate(t, env.k8sClient, ctx, u)
+
+			aibomKey := types.NamespacedName{
+				Name:      AIBOMNameForWorkload("serving.kserve.io", "InferenceService", tc.name),
+				Namespace: nsName,
+			}
+			var got aibomv1beta1.AIBOM
+			eventually(t, 30*time.Second, 200*time.Millisecond, func() error {
+				if err := env.k8sClient.Get(ctx, aibomKey, &got); err != nil {
+					return fmt.Errorf("get AIBOM %s: %w", aibomKey, err)
+				}
+				if got.Status.Summary == nil {
+					return errors.New("status.summary not yet populated")
+				}
+				return nil
+			})
+
+			if got.Status.Summary.Runtime != nil {
+				t.Errorf("Summary.Runtime = %+v, want none", got.Status.Summary.Runtime)
+			}
+			if len(got.Status.Summary.Models) != 1 {
+				t.Errorf("Summary.Models = %+v, want only the annotation's model", got.Status.Summary.Models)
+			}
+			if got.Status.ConsecutiveErrors == 0 {
+				t.Error("ConsecutiveErrors = 0, want the conflict counted")
+			}
+		})
+	}
+}
+
 // kserveInferenceService returns a populated InferenceService
 // *unstructured.Unstructured ready for creation in envtest. Sets the
 // two main fields the scraper extracts.

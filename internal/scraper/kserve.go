@@ -68,6 +68,8 @@ var kserveFrameworkPredictors = []string{
 //     framework-specific form (sklearn, pytorch, triton, …): the field
 //     name is the runtime, runtimeVersion its version, storageUri the
 //     model, args and env as above
+//     (KServe allows one predictor: when more than one of model and
+//     these fields is set, an error is recorded and none is read)
 //   - spec.predictor.serviceAccountName      → IAM identity
 //   - metadata.annotations (model.k8saibom.dev/*)  → additional model claims
 //
@@ -194,6 +196,15 @@ func (s *KServeInferenceServiceScraper) extractPredictor(u *unstructured.Unstruc
 		}
 	}
 
+	// KServe allows one predictor. With more than one set, nothing here
+	// says which one serves, and recording them all would pair one's
+	// models with another's runtime.
+	if set := kservePredictorsSet(u); len(set) > 1 {
+		inputs.Errors = append(inputs.Errors,
+			fmt.Errorf("spec.predictor: more than one predictor set (%s); skipped", strings.Join(set, ", ")))
+		return nil
+	}
+
 	modelFormatName := kserveString(u, inputs, "spec", "predictor", "model", "modelFormat", "name")
 	modelFormatVersion := kserveString(u, inputs, "spec", "predictor", "model", "modelFormat", "version")
 	runtimeRef := kserveString(u, inputs, "spec", "predictor", "model", "runtime")
@@ -283,6 +294,21 @@ func (s *KServeInferenceServiceScraper) extractPredictor(u *unstructured.Unstruc
 	}
 
 	return out
+}
+
+// kservePredictorsSet returns which of spec.predictor.model and the
+// framework-specific fields are set to an object, an empty one included,
+// as KServe counts them. A field of another type is not counted:
+// extractPredictor records it as an error of its own.
+func kservePredictorsSet(u *unstructured.Unstructured) []string {
+	var set []string
+	for _, field := range append([]string{"model"}, kserveFrameworkPredictors...) {
+		v, _ := nestedPresent(u.Object, "spec", "predictor", field)
+		if _, ok := v.(map[string]interface{}); ok {
+			set = append(set, field)
+		}
+	}
+	return set
 }
 
 // extractFrameworkPredictor reads spec.predictor.<framework>, the
