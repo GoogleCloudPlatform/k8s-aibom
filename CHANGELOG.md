@@ -180,6 +180,41 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- **The model is found for the ways vLLM, llama.cpp, Ollama and the
+  Hugging Face servers are started in their own documentation.** A
+  model was read only from an allowlisted `--flag value` pair in the
+  container's `args`, or an allowlisted environment variable. Run
+  against 23 invocations taken from runtime documentation and charts,
+  v1.7.1 named the model in 8. Read now:
+  - vLLM: the model as the image's first argument, `vllm serve <model>`
+    in the container's `command` (the production-stack chart) and in a
+    `sh -c` script (vLLM's Kubernetes guide).
+  - Any container: the allowlisted flags in `command` and in a `sh -c`
+    script, not only in `args`.
+  - llama.cpp: `-m`, `-hf`, `-hfr`, `--hf-repo`, `-mu`, `--model-url`,
+    with `--hf-file` recorded as `k8s-aibom:model:file`; and the
+    `LLAMA_ARG_MODEL`, `LLAMA_ARG_HF_REPO`, `LLAMA_ARG_MODEL_URL`
+    variables.
+  - Ollama: `ollama pull` and `ollama run` in the command, a script or
+    a post-start hook (the ollama-helm chart), and the store volume at
+    `/root/.ollama` or where `OLLAMA_MODELS` points.
+  - text-generation-inference and text-embeddings-inference: the
+    `MODEL_ID` variable, the cache volume at `/data` (also Infinity),
+    and `--revision` recorded as `k8s-aibom:model:revision`.
+  - Triton: `--load-model`. LocalAI: `local-ai run <model>`.
+
+  A runtime's own syntax is read only in a container whose image
+  matched that runtime and only on that runtime's own command line
+  (`curl -m 5` in a llama.cpp container's script names nothing), a
+  subcommand only where a command starts, and the first-argument form
+  only for the images vLLM publishes. A value the spec does not state
+  (a shell variable, a command substitution) names no model. New property
+  `k8s-aibom:identity:command` says which subcommand named the model.
+  Documents of workloads started in these ways gain a model component
+  and regenerate once on upgrade; others are unchanged. See "Model
+  claims via the runtime's own invocation" in
+  `docs/scraper-heuristics.md`.
+
 - **An AIBOM whose first status write failed can get its status.** A
   reconcile that finds an AIBOM without status waits, taking the status
   write to be in flight. If that write had failed, every later reconcile

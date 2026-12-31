@@ -101,6 +101,7 @@ fact so an auditor can trace it back without cluster access.
 | `k8s-aibom:identity:confidence` | Always `claimed` for a model identity read from the workload; verification is expressed under `security:signing`. |
 | `k8s-aibom:identity:source` | Where the identity came from when not a container field (`kserve.storageUri`, `dynamo.modelRef`, `nim.imagePath`). |
 | `k8s-aibom:identity:envVarName` / `k8s-aibom:identity:argFlag` / `k8s-aibom:identity:annotation` | The env var, arg flag or annotation key that carried the identity. For a model arg expanded from `$(VAR_NAME)`, `envVarName` names the referenced variable (several comma-separated, in order of first appearance); for a model env var expanded the same way, they follow the variable's own name. |
+| `k8s-aibom:identity:command` | How the command line named the model when not by a flag: the subcommand it follows (`vllm serve`, `ollama pull`, `ollama run`, `local-ai run`), or `entrypoint` for the first argument of an image whose entrypoint takes the model. |
 | `k8s-aibom:identity:servedModelName` | Name the serving engine uses for the model, such as the name set by vLLM's `--served-model-name`. For the KubeAI lens proposed in [Design 008](design/008-kubeai-lens.md#adapter-identity), this holds the base model's served name when known, or the first alias for an adapter-only URL. |
 | `k8s-aibom:identity:servedModelName:<i>` | Additional aliases for the same model component, proposed in Design 008. Index from `1` in adapter declaration order. Each alias uses the same suffix as its evidence locator. The indexed alias is omitted when the corresponding declaration has no name, so suffixes can have gaps. |
 | `k8s-aibom:image:reference` | Image reference as written in the workload. |
@@ -111,7 +112,8 @@ fact so an auditor can trace it back without cluster access.
 | `k8s-aibom:volume:sourceName` | Name of the storage behind a dataset mount: PVC claim, ConfigMap or Secret name, hostPath path, NFS `server:path`, CSI driver or image reference. Absent when the source has no name (an `emptyDir`) or was not recognized. |
 | `k8s-aibom:dataset:path` | Mount path of a volume a training or evaluation job reads as a dataset (a mount named `dataset` or `training-data`, or one at `/data`). |
 | `k8s-aibom:dependency:type` | `remote-api` on a model component that stands for an external model API (`openai-api`, `anthropic-api`, …), found from an API-key environment variable. |
-| `k8s-aibom:model:revision` | Model revision when the source API declares one. |
+| `k8s-aibom:model:revision` | Model revision when the source API declares one, or when the command line that names the model pins one (`--revision`). |
+| `k8s-aibom:model:file` | The file of a repository model, when the command line that names the model names one (llama.cpp `--hf-file`). |
 
 ## `k8s-aibom:security:signing`
 

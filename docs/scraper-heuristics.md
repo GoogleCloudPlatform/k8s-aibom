@@ -258,6 +258,66 @@ from the arg locator to the variable.
 Confidence: `declared`. The workload owner explicitly invoked the runtime
 with this model identity.
 
+## Model claims via the runtime's own invocation
+
+The allowlisted flags above are read in the container's `args`. Runtimes
+are also started in ways that never put such a flag there. These forms
+are read as well; each is taken from the runtime's own documentation or
+deployment chart, and each has a test.
+
+| Form | Example | Read for |
+|---|---|---|
+| The model as the image's first argument | `args: ["meta-llama/Llama-3.1-8B-Instruct"]` (vLLM `docs/deployment/docker.md`) | the images vLLM publishes (`vllm/vllm-openai`, `vllm/vllm-openai-<variant>`), whose entrypoint is `vllm serve`, when the container sets no `command` |
+| A subcommand followed by the model | `command: ["vllm", "serve", "<model>", …]` (the production-stack chart; also the llm-d images, which are vLLM builds), `ollama pull <model>`, `ollama run <model>`, `local-ai run <model>` | the runtime whose image matched, and only where a command starts (after `exec`, `nohup`, `timeout <duration>`, a `VAR=value` assignment or a shell keyword such as `then`) |
+| A shell wrapper | `command: ["/bin/sh", "-c"]`, `args: ["vllm serve <model> --port 8000"]` (vLLM `docs/deployment/k8s.md`) | any container: the script is split into its commands, and the allowlisted flags and the forms in this table are read in each |
+| The container's `command` | `command: ["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "<model>"]` | any container: the allowlisted flags |
+| A post-start hook | `lifecycle.postStart.exec.command` running `ollama pull <model>` (the ollama-helm chart) | as a command or a shell script, above |
+| A runtime's own flags | llama.cpp `-m`, `-hf`, `-hfr`, `--hf-repo`, `-mu`, `--model-url`; Triton `--load-model` | that runtime only, and only on the runtime's own command line: after its binary (`llama-server`, `tritonserver`), or in `args` when the container sets no `command`. `-m` is also Python's module flag, curl's timeout and mkdir's mode |
+| A runtime's own variable | `MODEL_ID` for text-generation-inference and text-embeddings-inference | that runtime only, and not when the args already name the same model |
+
+`LLAMA_ARG_MODEL`, `LLAMA_ARG_HF_REPO` and `LLAMA_ARG_MODEL_URL` are on
+the `modelEnvVarNames` allowlist (llama.cpp reads every flag from an
+`LLAMA_ARG_*` variable).
+
+A model read from a subcommand or the entrypoint carries
+`identity.command` (`vllm serve`, `ollama pull`, `entrypoint`). When the
+same command line pins a revision (`--revision`) or names a file
+(llama.cpp `--hf-file`, `-hff`) and names exactly one model, that model
+carries `model.revision` or `model.file`.
+
+What names nothing, by design:
+
+- A word with a shell variable, a command substitution or a glob
+  (`vllm serve $MODEL`, `-m /models/model-Q[45]_K_M.gguf`): the spec
+  does not state the value. A Kubernetes `$(VAR_NAME)` reference is
+  expanded from `env` as in args; one whose value the spec does not
+  state names nothing, in quotes or not, because the kubelet expands it
+  before the shell reads the script.
+- A shell started with a script file (`sh /start.sh …`): the file
+  decides what runs.
+- In a script: a redirection and its target (`2>&1`, `> /dev/null`),
+  the body of a here-document, a word with a brace expansion, text that
+  is an argument of another program (`echo ollama pull failed`,
+  `xargs ollama pull`).
+- The first argument of an image that is not one vLLM publishes, even
+  if the vLLM pattern matched it: such images are started with a whole
+  command line in `args`.
+- A runtime's own syntax in a container whose image did not match that
+  runtime, or in `args` that begin with another program (`args:
+  [python3, -m, http.server]`).
+- A flag or a subcommand among the arguments of `echo`, `printf` or
+  `logger`.
+- `*` as a model: it is Triton's "load every model" (`--load-model=*`).
+- An Ollama workload that states no model: models pulled over its API
+  after start are not in the workload.
+
+Both branches of a conditional in a script are read (`if …; then vllm
+serve /models/m; else vllm serve org/m; fi` names both): the script does
+not say which one runs.
+
+Confidence: `declared`, except the runtime's own variable, which is
+`inferred` like every model read from an environment variable.
+
 ## Model claims via volume mounts
 
 **Rule.** Container volume mounts whose `mountPath` matches one of the
@@ -271,6 +331,13 @@ Boundary match: `/models` matches `/models` and `/models/llama` but NOT
 
 Confidence: `inferred`. A volume mounted at `/models` is conventionally
 model weights, but the controller cannot verify the volume contents.
+
+One runtime's own model directory is read for that runtime only:
+Ollama's store at `/root/.ollama` or wherever `OLLAMA_MODELS` in the
+container's `env` points, and `/data` for
+text-generation-inference, text-embeddings-inference and Infinity (the
+cache directory their documentation mounts a volume at). `/data` under
+any other image is not a model path.
 
 ## Model claims via annotations
 

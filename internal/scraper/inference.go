@@ -220,8 +220,20 @@ func (s *InferenceSpecScraper) scrapePodSpecAt(inputs *BOMInputs, spec *corev1.P
 			s.extractContainerComponentAt(specLocator, c, false, i, pods, cfg)...)
 		// Model identities from this container's env and args share the
 		// container's served-model alias (Design 011 §3), when it sets one.
+		runtime, _ := cfg.DetectRuntime(c.Image)
 		models := append(s.extractEnvVarModelsAt(specLocator, c, false, i, cfg),
 			s.extractArgModelsAt(specLocator, c, false, i, cfg)...)
+		// A revision pinned in the args belongs to the model the args
+		// name, when they name exactly one.
+		if rev := argsRevision(c); rev != "" {
+			if fromArgs := argModelIndexes(models); len(fromArgs) == 1 {
+				models[fromArgs[0]].Properties["model.revision"] = rev
+			}
+		}
+		// The forms a "--flag value" pair in args does not cover: a
+		// command, a shell wrapper, a positional model, a runtime's own
+		// flags, a post-start hook (see invocation.go).
+		models = append(models, invocationModels(c, runtime, fmt.Sprintf("%s.containers[%d]", specLocator, i), cfg, models)...)
 		applyServedModelName(models, servedModelName(c.Args, c.Env))
 		inputs.Components = append(inputs.Components, models...)
 		inputs.Components = append(inputs.Components,
