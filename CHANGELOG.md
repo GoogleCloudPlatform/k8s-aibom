@@ -124,6 +124,17 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Added
 
+- **KServe InferenceService: the framework-specific predictor form.**
+  An InferenceService written as `spec.predictor.sklearn.storageUri`
+  (or `xgboost`, `tensorflow`, `pytorch`, `triton`, `onnx`,
+  `huggingface`, `pmml`, `lightgbm`, `paddle`) produced no AIBOM,
+  because only `spec.predictor.model` was read. The field's name is now
+  recorded as the declared runtime, `runtimeVersion` as its version and
+  `storageUri` as the model; `args` and `env` go through the same
+  allowlists as under `spec.predictor.model`. When more than one of
+  `model` and these fields is set, the conflict is recorded as an
+  extraction error and none of them is read.
+
 - **KServe InferenceService: models named in the predictor's args or
   env.** `spec.predictor.model.args` and `.env` now go through the same
   allowlists as a Deployment's container, and `--model_id`, the flag

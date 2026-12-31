@@ -33,6 +33,23 @@ var kserveHandledKinds = []WorkloadKind{
 	{Group: "serving.kserve.io", Version: "v1beta1", Kind: "InferenceService"},
 }
 
+// kserveFrameworkPredictors are the framework-specific predictor fields
+// of serving.kserve.io/v1beta1 PredictorSpec, the form KServe's own
+// documentation calls the old schema:
+//
+//	predictor:
+//	  sklearn:
+//	    storageUri: gs://bucket/model
+//
+// Each embeds the same PredictorExtensionSpec (storageUri,
+// runtimeVersion, protocolVersion and a container), and the field's
+// name is the framework. The order is the order of the fields in
+// PredictorSpec.
+var kserveFrameworkPredictors = []string{
+	"sklearn", "xgboost", "tensorflow", "pytorch", "triton",
+	"onnx", "huggingface", "pmml", "lightgbm", "paddle",
+}
+
 // KServeInferenceServiceScraper extracts BOM inputs from KServe
 // InferenceService CRs.
 //
@@ -47,6 +64,12 @@ var kserveHandledKinds = []WorkloadKind{
 //   - spec.predictor.model.{args,env}        → model claims through the
 //     arg-flag and env-name allowlists (--model_id, HF_MODEL_ID, …)
 //   - spec.predictor.model.runtime           → referenced ServingRuntime
+//   - spec.predictor.<framework>             → the same facts from the
+//     framework-specific form (sklearn, pytorch, triton, …): the field
+//     name is the runtime, runtimeVersion its version, storageUri the
+//     model, args and env as above
+//     (KServe allows one predictor: when more than one of model and
+//     these fields is set, an error is recorded and none is read)
 //   - spec.predictor.serviceAccountName      → IAM identity
 //   - metadata.annotations (model.k8saibom.dev/*)  → additional model claims
 //
@@ -173,6 +196,15 @@ func (s *KServeInferenceServiceScraper) extractPredictor(u *unstructured.Unstruc
 		}
 	}
 
+	// KServe allows one predictor. With more than one set, nothing here
+	// says which one serves, and recording them all would pair one's
+	// models with another's runtime.
+	if set := kservePredictorsSet(u); len(set) > 1 {
+		inputs.Errors = append(inputs.Errors,
+			fmt.Errorf("spec.predictor: more than one predictor set (%s); skipped", strings.Join(set, ", ")))
+		return nil
+	}
+
 	modelFormatName := kserveString(u, inputs, "spec", "predictor", "model", "modelFormat", "name")
 	modelFormatVersion := kserveString(u, inputs, "spec", "predictor", "model", "modelFormat", "version")
 	runtimeRef := kserveString(u, inputs, "spec", "predictor", "model", "runtime")
@@ -257,7 +289,97 @@ func (s *KServeInferenceServiceScraper) extractPredictor(u *unstructured.Unstruc
 		}
 	}
 
+	for _, framework := range kserveFrameworkPredictors {
+		out = append(out, s.extractFrameworkPredictor(u, inputs, cfg, framework, serviceAccountName)...)
+	}
+
 	return out
+}
+
+// kservePredictorsSet returns which of spec.predictor.model and the
+// framework-specific fields are set to an object, an empty one included,
+// as KServe counts them. A field of another type is not counted:
+// extractPredictor records it as an error of its own.
+func kservePredictorsSet(u *unstructured.Unstructured) []string {
+	var set []string
+	for _, field := range append([]string{"model"}, kserveFrameworkPredictors...) {
+		v, _ := nestedPresent(u.Object, "spec", "predictor", field)
+		if _, ok := v.(map[string]interface{}); ok {
+			set = append(set, field)
+		}
+	}
+	return set
+}
+
+// extractFrameworkPredictor reads spec.predictor.<framework>, the
+// framework-specific predictor form. The field's name declares the
+// runtime the way modelFormat.name does under spec.predictor.model, and
+// runtimeVersion is the version of the serving runtime KServe deploys
+// for it. A field that is absent yields nothing; one that is not an
+// object is recorded as an error on inputs.
+func (s *KServeInferenceServiceScraper) extractFrameworkPredictor(u *unstructured.Unstructured, inputs *BOMInputs, cfg *InferenceConfig, framework, serviceAccountName string) []Component {
+	v, present := nestedPresent(u.Object, "spec", "predictor", framework)
+	if !present || v == nil {
+		return nil
+	}
+	base := "spec.predictor." + framework
+	if _, ok := v.(map[string]interface{}); !ok {
+		inputs.Errors = append(inputs.Errors, fmt.Errorf("%s: not an object; skipped", base))
+		return nil
+	}
+
+	runtimeVersion := kserveString(u, inputs, "spec", "predictor", framework, "runtimeVersion")
+	storageUri := kserveString(u, inputs, "spec", "predictor", framework, "storageUri")
+
+	runtimeProps := map[string]string{
+		"runtime.name":   framework,
+		"runtime.source": "kserve.predictor." + framework,
+	}
+	if serviceAccountName != "" {
+		runtimeProps["kserve.serviceAccountName"] = serviceAccountName
+	}
+	out := []Component{{
+		Type:       ComponentApplication,
+		Name:       framework,
+		Version:    TruncateString(runtimeVersion, MaxComponentNameLength),
+		Confidence: ConfidenceDeclared,
+		Evidence: Evidence{
+			Source:  SourceCRDField,
+			Locator: base,
+		},
+		Properties: runtimeProps,
+	}}
+
+	if storageUri != "" {
+		props := map[string]string{
+			"identity.confidence": "claimed",
+			"identity.source":     "kserve.storageUri",
+		}
+		if serviceAccountName != "" {
+			props["kserve.serviceAccountName"] = serviceAccountName
+		}
+		out = append(out, Component{
+			Type:       ComponentMLModel,
+			Name:       TruncateString(storageUri, MaxComponentNameLength),
+			Confidence: ConfidenceDeclared,
+			Evidence: Evidence{
+				Source:  SourceCRDField,
+				Locator: base + ".storageUri",
+			},
+			Properties: props,
+		})
+	}
+
+	env := crEnv(u, inputs, "spec", "predictor", framework, "env")
+	args := crArgs(u, inputs, "spec", "predictor", framework, "args")
+	models := append(envVarModels(env, "", base, cfg),
+		argModels(args, env, "", base, cfg)...)
+	if serviceAccountName != "" {
+		for i := range models {
+			models[i].Properties["kserve.serviceAccountName"] = serviceAccountName
+		}
+	}
+	return append(out, models...)
 }
 
 // kserveString reads the string at fields. A value that is present but

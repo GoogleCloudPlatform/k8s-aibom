@@ -85,9 +85,11 @@ BOM):
 
 - **`inference.kserve`** (KServe InferenceService).
   Runtime is **declared** via the customer-authored
-  `spec.predictor.model.modelFormat.name` field. The customer
-  explicitly named the framework (pytorch, tensorflow, sklearn,
-  etc.). Confidence: `declared`.
+  `spec.predictor.model.modelFormat.name` field, or by the name of
+  the framework-specific field (`spec.predictor.sklearn`,
+  `spec.predictor.pytorch`, …). The customer explicitly named the
+  framework (pytorch, tensorflow, sklearn, etc.). Confidence:
+  `declared`.
 
 Same model identity extraction, two different confidence values.
 "Declared" means customer-wrote-it-down; "inferred" means
