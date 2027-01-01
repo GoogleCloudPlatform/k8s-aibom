@@ -152,6 +152,14 @@ All notable changes to k8s-aibom are documented here. The format follows
   `seldonio/*` images, other repositories and other registries stay
   unmatched.
 
+- **Red Hat vLLM image patterns.** Red Hat AI Inference Server
+  (`registry.redhat.io/rhaiis/vllm-<accelerator>-rhel9`, and the `rhaii`
+  namespace from 3.4) and the OpenShift AI vLLM images
+  (`registry.redhat.io/rhoai/odh-vllm-<accelerator>-rhel9`) attribute as
+  runtime `vllm`. The accelerator variants are listed, so
+  `rhaiis/model-opt-cuda-rhel9` (LLM Compressor), other `odh-*` images
+  and the same paths on another registry stay unmatched.
+
 - **Operator Lifecycle Manager bundle** (#345). Generate a catalog bundle
   from a published release's install manifest. The bundle carries both CRDs
   and the digest-pinned controller with the published deployment settings.

@@ -465,6 +465,60 @@ func TestInferenceConfig_DetectRuntime(t *testing.T) {
 		{"public.ecr.aws/deep-learning-container/vllm:0.31.0", ""},
 		{"public.ecr.aws/aws-deep-learning-containers/vllm:0.31.0", ""},
 
+		// Red Hat AI Inference Server — Red Hat's vLLM builds, in the
+		// rhaiis namespace (to 3.3) and rhaii (from 3.4). Release,
+		// build-suffixed, floating, bare, digest and tag-plus-digest
+		// forms match for each listed accelerator. The LLM Compressor
+		// image in the same namespace, an unlisted variant, another
+		// RHEL major, a name-prefix lookalike, a near-miss namespace,
+		// the same path on another registry and a mirror-prefixed path
+		// stay quiet.
+		{"registry.redhat.io/rhaiis/vllm-cuda-rhel9:3.2.5", "vllm"},
+		{"registry.redhat.io/rhaiis/vllm-cuda-rhel9:3.2.1-1756225581", "vllm"},
+		{"registry.redhat.io/rhaiis/vllm-cuda-rhel9:3", "vllm"},
+		{"registry.redhat.io/rhaiis/vllm-cuda-rhel9", "vllm"},
+		{"registry.redhat.io/rhaiis/vllm-cuda-rhel9@" + testFullDigest, "vllm"},
+		{"registry.redhat.io/rhaiis/vllm-cuda-rhel9:3.3.7@" + testFullDigest, "vllm"},
+		{"registry.redhat.io/rhaiis/vllm-rocm-rhel9:3.3.7", "vllm"},
+		{"registry.redhat.io/rhaiis/vllm-spyre-rhel9:3.3.7", "vllm"},
+		{"registry.redhat.io/rhaiis/vllm-tpu-rhel9:3.3.7", "vllm"},
+		{"registry.redhat.io/rhaiis/vllm-cpu-rhel9:3.3.7", "vllm"},
+		{"registry.redhat.io/rhaiis/vllm-neuron-rhel9:3.3.7", "vllm"},
+		{"registry.redhat.io/rhaii/vllm-cuda-rhel9:3.6.2", "vllm"},
+		{"registry.redhat.io/rhaii/vllm-gaudi-rhel9:3.6.2", "vllm"},
+		{"registry.redhat.io/rhaii/vllm-omni-cuda-rhel9:3.6.2", "vllm"},
+		{"registry.redhat.io/rhaii/vllm-cpu-pz-rhel9:3.6.2", "vllm"},
+		{"registry.redhat.io/rhaiis/model-opt-cuda-rhel9:3.2.5", ""},
+		{"registry.redhat.io/rhaiis/vllm-fpga-rhel9:3.2.5", ""},
+		{"registry.redhat.io/rhaiis/vllm-cuda-rhel8:3.2.5", ""},
+		{"registry.redhat.io/rhaiis/vllm-cuda-rhel9-extra:3.2.5", ""},
+		{"registry.redhat.io/rhaiis/vllm-rhel9:3.2.5", ""},
+		{"registry.redhat.io/rhaiiss/vllm-cuda-rhel9:3.2.5", ""},
+		{"registry.redhat.io/rhel9/vllm-cuda-rhel9:3.2.5", ""},
+		{"registry.access.redhat.com/rhaiis/vllm-cuda-rhel9:3.2.5", ""},
+		{"quay.io/rhaiis/vllm-cuda-rhel9:3.2.5", ""},
+		{"mirror.example.com/registry.redhat.io/rhaiis/vllm-cuda-rhel9:3.2.5", ""},
+		{"rhaiis/vllm-cuda-rhel9:3.2.5", ""},
+
+		// Red Hat OpenShift AI vLLM — the images behind OpenShift AI's
+		// vLLM ServingRuntimes. The four published accelerator variants
+		// match in tag and digest forms; other odh-* images in the
+		// namespace, an unlisted variant, a name-prefix lookalike and
+		// the same path on another registry stay quiet.
+		{"registry.redhat.io/rhoai/odh-vllm-cuda-rhel9:v2.25", "vllm"},
+		{"registry.redhat.io/rhoai/odh-vllm-cuda-rhel9@" + testFullDigest, "vllm"},
+		{"registry.redhat.io/rhoai/odh-vllm-gaudi-rhel9:v2.25", "vllm"},
+		{"registry.redhat.io/rhoai/odh-vllm-rocm-rhel9:v2.25", "vllm"},
+		{"registry.redhat.io/rhoai/odh-vllm-cpu-rhel9:v2.25", "vllm"},
+		{"registry.redhat.io/rhoai/odh-vllm-cpu-rhel9", "vllm"},
+		{"registry.redhat.io/rhoai/odh-vllm-rhel9:v2.25", ""},
+		{"registry.redhat.io/rhoai/odh-vllm-spyre-rhel9:v2.25", ""},
+		{"registry.redhat.io/rhoai/odh-vllm-cuda-rhel9-extra:v2.25", ""},
+		{"registry.redhat.io/rhoai/odh-dashboard-rhel9:v2.25", ""},
+		{"registry.redhat.io/rhoai/odh-model-controller-rhel9:v2.25", ""},
+		{"registry.redhat.io/rhoai/vllm-cuda-rhel9:v2.25", ""},
+		{"quay.io/rhoai/odh-vllm-cuda-rhel9:v2.25", ""},
+
 		// Conservative-detection guards: NVIDIA infrastructure images
 		// (controllers and endpoint-pickers, not model serving) and
 		// near-miss namespaces must not match. Named explicitly at the

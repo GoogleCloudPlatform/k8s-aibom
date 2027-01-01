@@ -178,6 +178,25 @@ runtimeImagePatterns:
   - runtime: vllm
     pattern: '^public\.ecr\.aws/deep-learning-containers/vllm(?:[:@]|$)'
 
+  # Red Hat AI Inference Server — Red Hat's vLLM builds on
+  # registry.redhat.io, one repository per accelerator
+  # (vllm-cuda-rhel9, vllm-rocm-rhel9, vllm-spyre-rhel9, …). The product
+  # namespace is rhaiis up to 3.3 and rhaii from 3.4. The variants are
+  # listed, so model-opt-cuda-rhel9 (LLM Compressor tooling, in the same
+  # namespaces) and a repository Red Hat adds later do not match.
+  # Anchored to the registry and namespace at the image-name boundary:
+  # tag (3.2.5, 3.2.1-1756225581) and digest forms match, a copy on
+  # another registry does not. Not a prefix and not a mirror pattern.
+  - runtime: vllm
+    pattern: '^registry\.redhat\.io/rhaiis?/vllm-(?:cuda|rocm|spyre|tpu|cpu-pz|cpu|neuron|gaudi|omni-cuda)-rhel9(?:[:@]|$)'
+
+  # Red Hat OpenShift AI vLLM — the images behind OpenShift AI's vLLM
+  # ServingRuntimes, in Red Hat's rhoai namespace. Same anchoring as
+  # the entry above; the other odh-* images in that namespace
+  # (dashboard, notebooks, model controller) do not match.
+  - runtime: vllm
+    pattern: '^registry\.redhat\.io/rhoai/odh-vllm-(?:cuda|gaudi|rocm|cpu)-rhel9(?:[:@]|$)'
+
   # Infinity — michaelf34/infinity embeddings and reranking server on
   # Docker Hub. Anchored at the image-name boundary so tag and digest
   # forms match (including 0.0.77-cpu and 0.0.77-rocm) while
