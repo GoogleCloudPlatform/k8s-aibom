@@ -11,10 +11,12 @@ and `VERSIONING.md` (release train and design-review windows).
   otherwise; flaky tests are fixed, not retried past.
 - `make test` run locally by the reviewer for any change under `internal/`,
   `cmd/` or `api/`, with the race detector (that is what `make test` does).
-- One CHANGELOG entry under `[Unreleased]`, in the author's words, naming the
-  issue it fixes. A change that touches only documentation needs none,
-  unless it adds or materially changes instructions users are expected to
-  follow.
+- One changelog fragment, `changelog.d/<PR number>-<short-slug>.md`, in the
+  author's words, naming the issue it fixes (see `changelog.d/README.md`).
+  The pull request does not edit `CHANGELOG.md`; release preps and patch
+  forward-ports are the exceptions. A change that touches only documentation
+  needs no fragment, unless it adds or materially changes instructions users
+  are expected to follow.
 - A review comment on the pull request that states what was checked. Merges
   are not silent.
 
@@ -62,5 +64,5 @@ answered by the project lead.
 `main` requires the `test`, `golangci-lint`, `static-analysis`,
 `release-dry-run`, `helm-lint`, `govulncheck` and `check-changes` checks to
 pass, allows auto-merge once they do, and does not require the branch to be
-current with `main` (chained pull requests that only touch the CHANGELOG at
-the same spot are merged in order instead).
+current with `main` (each pull request records its entry in its own
+`changelog.d/` fragment, so entries do not collide).

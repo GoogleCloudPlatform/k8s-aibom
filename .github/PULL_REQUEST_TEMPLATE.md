@@ -12,6 +12,8 @@
       (declared / inferred / unresolved)
 - [ ] No new required permissions without a matching RBAC and docs update
 - [ ] Docs updated if behavior or configuration changed
+- [ ] User-visible change has a fragment in `changelog.d/<PR number>-<short-slug>.md`
+      (do not edit `CHANGELOG.md` directly; see `changelog.d/README.md`)
 
 ## Notes for reviewers
 

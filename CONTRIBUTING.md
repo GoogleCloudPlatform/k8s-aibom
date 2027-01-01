@@ -52,7 +52,9 @@ make build          # compile the controller (runs fmt + vet)
 make test           # full test suite; downloads envtest binaries on first run
 make cover          # test with an HTML coverage report
 make update-golden  # regenerate golden files after intentional output changes
-make kubectl-plugin # build the kubectl-aibom binary into bin/
+make kubectl-plugin     # build the kubectl-aibom binary into bin/
+make changelog-preview  # preview [Unreleased] assembled from changelog.d/
+make verify-changelog   # validate changelog.d/ fragments and released sections
 ```
 
 The test suite uses `envtest` (a local API server, no cluster
@@ -88,6 +90,9 @@ all of it must pass. Every merge requires review from a maintainer.
 Small, focused PRs review faster than large ones. **Detection-pattern
 PRs are reviewed within 48 hours**; other changes as soon as
 practical.
+
+For user-visible changes, add one fragment under `changelog.d/<PR number>-<short-slug>.md`
+starting with the section name (`Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`, or `API contract`); do not edit `CHANGELOG.md` directly.
 
 ## Where to file what
 

@@ -106,12 +106,29 @@ test-rules:
 			test rules /rules/model-attribution-rules_test.yaml; \
 	fi
 
-# verify-changelog fails when a released section of CHANGELOG.md differs
-# from the same section at its release tag (an entry merged into a
-# released section). Needs the release tags in the clone.
+# changelog-preview prints the [Unreleased] section assembled from
+# changelog.d/ fragments (merged with any existing [Unreleased] entries).
+.PHONY: changelog-preview
+changelog-preview:
+	@go run ./hack/changelog preview
+
+# changelog-release assembles changelog.d/ fragments (and any existing
+# [Unreleased] entries) into CHANGELOG.md under VERSION=x.y.z and removes
+# the consumed fragments.
+.PHONY: changelog-release
+changelog-release:
+	@go run ./hack/changelog release -version "$(VERSION)"
+
+# verify-changelog checks that:
+#  1. released sections of CHANGELOG.md match the latest release tag;
+#  2. every fragment in changelog.d/ has a valid filename and section line;
+#  3. when CHANGELOG_BASE_REF is set, CHANGELOG.md is only edited by a
+#     release-prep PR or a patch forward-port.
+CHANGELOG_BASE_REF ?=
 .PHONY: verify-changelog
 verify-changelog:
 	@hack/verify-changelog-released.sh
+	@go run ./hack/changelog verify -base "$(CHANGELOG_BASE_REF)"
 
 .PHONY: verify-chart-crds
 verify-chart-crds: chart-crds
@@ -188,6 +205,9 @@ help:
 	@echo "  run             go run ./cmd/manager"
 	@echo "  test            go test ./... (uses envtest)"
 	@echo "  cover           HTML coverage report"
+	@echo "  changelog-preview  print assembled [Unreleased] from changelog.d/"
+	@echo "  changelog-release  assemble VERSION=x.y.z into CHANGELOG.md"
+	@echo "  verify-changelog   check changelog fragments and released sections"
 	@echo "  clean           remove ./bin and coverage artifacts"
 
 # ---------------------------------------------------------------------------
