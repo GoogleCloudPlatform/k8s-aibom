@@ -66,11 +66,14 @@ runtimeImagePatterns:
   - runtime: ollama
     pattern: '^ollama/ollama(?:[:@]|$)'
 
-  # ray-serve — Ray's own Docker Hub images. The optional -ml suffix
-  # covers KubeRay serve samples (rayproject/ray-ml); bounded at the
-  # image-name boundary so other rayproject/ray-* names stay unmatched.
+  # ray-serve — Ray's own Docker Hub images. The optional -ml and -llm
+  # suffixes cover KubeRay serve samples: rayproject/ray-ml, and
+  # rayproject/ray-llm, the image Ray builds for Ray Serve LLM (the
+  # ray-service.llm-serve.yaml sample). Bounded at the image-name
+  # boundary so other rayproject/ray-* names (ray-deps)
+  # stay unmatched.
   - runtime: ray-serve
-    pattern: '^(?:.*/)?rayproject/ray(?:-ml)?(?:[:@]|$)'
+    pattern: '^(?:.*/)?rayproject/ray(?:-(?:ml|llm))?(?:[:@]|$)'
 
   # llm-d — Kubernetes-native distributed inference. The org publishes
   # both model-server images and infrastructure (endpoint picker,
