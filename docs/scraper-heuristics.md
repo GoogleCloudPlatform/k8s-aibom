@@ -89,7 +89,9 @@ BOM):
   the framework-specific field (`spec.predictor.sklearn`,
   `spec.predictor.pytorch`, …). The customer explicitly named the
   framework (pytorch, tensorflow, sklearn, etc.). Confidence:
-  `declared`.
+  `declared`. A custom predictor (`spec.predictor.containers` with
+  neither of those) names no framework: its runtime is matched from
+  the container image like a Deployment's. Confidence: `inferred`.
 
 Same model identity extraction, two different confidence values.
 "Declared" means customer-wrote-it-down; "inferred" means
@@ -107,9 +109,11 @@ chain to a `corev1.Pod.status.containerStatuses[].imageID` is
 deferred to v2.
 
 A v1 BOM for a KServe workload will therefore have no
-`container`-type Component with a `sha256` hash. The runtime
+`container`-type Component with a `sha256` hash, unless a custom
+predictor's image reference carries the digest itself. The runtime
 application Component and the model identity Component are still
-present and declared. v2 KServe extraction (when it lands) is
+present and declared (for a custom predictor, as its containers state
+them). v2 KServe extraction (when it lands) is
 expected to be named `inference.kserve.deep` to preserve the v1
 scraper identity in historical BOMs.
 

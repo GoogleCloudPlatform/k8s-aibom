@@ -144,6 +144,16 @@ All notable changes to k8s-aibom are documented here. The format follows
   The flag is also read on plain Deployments of
   `kserve/huggingfaceserver`.
 
+- **KServe InferenceService: custom predictors.** An InferenceService
+  whose predictor is its own containers (`spec.predictor.containers`,
+  with neither `model` nor a framework field) produced no AIBOM. The
+  containers are now read as a Deployment's are: the runtime from the
+  image pattern (`inferred`), models from args, env and the command.
+  `STORAGE_URI` on the serving container, the model KServe downloads
+  for a custom predictor, is recorded as an `inferred` model.
+  Containers beside `model` or a framework field are sidecars and stay
+  unread.
+
 - **MLServer runtime pattern** (#482). `seldonio/mlserver` (release,
   `-slim`, per-runtime, rc and digest forms) and its certified copy at
   `quay.io/redhat-isv-containers/63566bb9822ce8cef9ba27fc` attribute as

@@ -20,7 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -753,4 +755,228 @@ func TestKServeInferenceServiceScraper_ConflictingPredictors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A custom predictor (spec.predictor.containers with neither model nor a
+// framework field) is read the way a Deployment's containers are, with
+// locators under spec.predictor.
+func TestKServeInferenceServiceScraper_CustomPredictor(t *testing.T) {
+	kind := WorkloadKind{Group: "serving.kserve.io", Version: "v1beta1", Kind: "InferenceService"}
+	scrape := func(t *testing.T, u *unstructured.Unstructured, cfg *InferenceConfig) *BOMInputs {
+		t.Helper()
+		got, err := newKServeScraper().Scrape(context.Background(), Workload{Kind: kind, Object: u}, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	container := func(name, image string, args []interface{}, env ...interface{}) map[string]interface{} {
+		c := map[string]interface{}{"name": name, "image": image}
+		if args != nil {
+			c["args"] = args
+		}
+		if env != nil {
+			c["env"] = env
+		}
+		return c
+	}
+	envVar := func(name, value string) map[string]interface{} {
+		return map[string]interface{}{"name": name, "value": value}
+	}
+	setContainers := func(u *unstructured.Unstructured, cs ...interface{}) {
+		_ = unstructured.SetNestedSlice(u.Object, cs, "spec", "predictor", "containers")
+	}
+	// models returns "name|locator|confidence" for each model, sorted as
+	// the scraper sorted them.
+	models := func(got *BOMInputs) []string {
+		var out []string
+		for _, c := range got.Components {
+			if c.Type == ComponentMLModel {
+				out = append(out, c.Name+"|"+c.Evidence.Locator+"|"+string(c.Confidence))
+			}
+		}
+		return out
+	}
+
+	t.Run("runtime from the image, model from args", func(t *testing.T) {
+		u := minimalKServeISVC("ns", "isvc")
+		setContainers(u, container("kserve-container", "vllm/vllm-openai:v0.6.3",
+			[]interface{}{"--model", "meta-llama/Llama-3.1-8B-Instruct", "--port", "8080"}))
+		_ = unstructured.SetNestedField(u.Object, "kserve-sa", "spec", "predictor", "serviceAccountName")
+
+		got := scrape(t, u, DefaultV1Config())
+		if len(got.Errors) != 0 {
+			t.Errorf("errors = %v, want none", got.Errors)
+		}
+		runtime := findComponent(t, got.Components, func(c Component) bool { return c.Type == ComponentApplication })
+		if runtime.Name != "vllm" || runtime.Version != "v0.6.3" || runtime.Confidence != ConfidenceInferred {
+			t.Errorf("runtime = %q %q (%s), want vllm v0.6.3 (inferred)", runtime.Name, runtime.Version, runtime.Confidence)
+		}
+		if runtime.Evidence.Source != SourceImagePattern ||
+			!strings.HasPrefix(runtime.Evidence.Locator, "spec.predictor.containers[0].image (pattern: ") {
+			t.Errorf("runtime evidence = %+v, want the image pattern at spec.predictor.containers[0].image", runtime.Evidence)
+		}
+		want := []string{"meta-llama/Llama-3.1-8B-Instruct|spec.predictor.containers[0].args[0 1](--model)|declared"}
+		if !slices.Equal(models(got), want) {
+			t.Errorf("models = %q, want %q", models(got), want)
+		}
+		image := findComponent(t, got.Components, func(c Component) bool { return c.Type == ComponentContainer })
+		if image.Properties["image.reference"] != "vllm/vllm-openai:v0.6.3" ||
+			image.Evidence.Locator != "spec.predictor.containers[0].image" {
+			t.Errorf("container = %+v", image)
+		}
+		for _, c := range got.Components {
+			if c.Type != ComponentContainer && c.Properties["kserve.serviceAccountName"] != "kserve-sa" {
+				t.Errorf("%s %q: serviceAccountName property = %q, want kserve-sa",
+					c.Type, c.Name, c.Properties["kserve.serviceAccountName"])
+			}
+		}
+		// The runtime is pattern-matched, so the workload is inferred.
+		if got.Confidence != ConfidenceInferred {
+			t.Errorf("workload Confidence = %q, want %q", got.Confidence, ConfidenceInferred)
+		}
+	})
+
+	// KServe downloads the model named by STORAGE_URI into the serving
+	// container; the args then name only the mount.
+	t.Run("STORAGE_URI on the serving container", func(t *testing.T) {
+		u := minimalKServeISVC("ns", "isvc")
+		setContainers(u,
+			container("metrics", "example.com/exporter:1", nil, envVar("STORAGE_URI", "gs://bucket/not-served")),
+			container("kserve-container", "vllm/vllm-openai:v0.6.3",
+				[]interface{}{"--model=/mnt/models", "--port=8080"},
+				envVar("BUCKET", "bucket"), envVar("STORAGE_URI", "gs://$(BUCKET)/llama")))
+
+		got := scrape(t, u, DefaultV1Config())
+		want := []string{
+			"/mnt/models|spec.predictor.containers[1].args[0](--model=)|declared",
+			"gs://bucket/llama|spec.predictor.containers[1].env[1](STORAGE_URI)|inferred",
+		}
+		if !slices.Equal(models(got), want) {
+			t.Errorf("models = %q, want %q", models(got), want)
+		}
+		uri := findComponent(t, got.Components, func(c Component) bool { return c.Name == "gs://bucket/llama" })
+		if uri.Evidence.Source != SourceEnvVar || uri.Properties["identity.source"] != "kserve.storageUri" ||
+			uri.Properties["identity.envVarName"] != "STORAGE_URI,BUCKET" || uri.Properties["container.name"] != "kserve-container" {
+			t.Errorf("STORAGE_URI model = %+v", uri)
+		}
+	})
+
+	t.Run("STORAGE_URI on the only container, unnamed", func(t *testing.T) {
+		u := minimalKServeISVC("ns", "isvc")
+		c := container("", "example.com/custom-model:v1", nil, envVar("STORAGE_URI", "s3://bucket/model"))
+		delete(c, "name")
+		setContainers(u, c)
+
+		got := scrape(t, u, DefaultV1Config())
+		want := []string{"s3://bucket/model|spec.predictor.containers[0].env[0](STORAGE_URI)|inferred"}
+		if !slices.Equal(models(got), want) {
+			t.Errorf("models = %q, want %q", models(got), want)
+		}
+		if got.Confidence != ConfidenceInferred {
+			t.Errorf("workload Confidence = %q, want %q", got.Confidence, ConfidenceInferred)
+		}
+	})
+
+	t.Run("STORAGE_URI names nothing", func(t *testing.T) {
+		for name, cs := range map[string][]interface{}{
+			"on a sidecar, no kserve-container": {
+				container("first", "example.com/custom-model:v1", nil),
+				container("second", "example.com/exporter:1", nil, envVar("STORAGE_URI", "gs://bucket/model")),
+			},
+			"from a Secret": {
+				container("kserve-container", "example.com/custom-model:v1", nil, map[string]interface{}{
+					"name":      "STORAGE_URI",
+					"valueFrom": map[string]interface{}{"secretKeyRef": map[string]interface{}{"name": "s", "key": "uri"}},
+				}),
+			},
+			"empty": {
+				container("kserve-container", "example.com/custom-model:v1", nil, envVar("STORAGE_URI", "")),
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				u := minimalKServeISVC("ns", "isvc")
+				setContainers(u, cs...)
+				got := scrape(t, u, DefaultV1Config())
+				if len(models(got)) != 0 || len(got.Errors) != 0 {
+					t.Errorf("models = %q, errors = %v, want neither", models(got), got.Errors)
+				}
+			})
+		}
+	})
+
+	// Conservative detection: an image no pattern matches and no model
+	// claim leaves the workload unresolved, as it does for a Deployment.
+	t.Run("unrecognised image", func(t *testing.T) {
+		u := minimalKServeISVC("ns", "isvc")
+		setContainers(u, container("kserve-container", "example.com/custom-model:v1", nil))
+
+		got := scrape(t, u, nil)
+		if got.Confidence != ConfidenceUnresolved {
+			t.Errorf("workload Confidence = %q, want %q", got.Confidence, ConfidenceUnresolved)
+		}
+		for _, c := range got.Components {
+			if c.Type != ComponentContainer {
+				t.Errorf("unexpected %s component %q", c.Type, c.Name)
+			}
+		}
+	})
+
+	// Beside model or a framework field the containers are sidecars (or
+	// a second predictor KServe rejects) and are not read.
+	t.Run("containers beside a predictor", func(t *testing.T) {
+		for _, path := range [][]string{
+			{"spec", "predictor", "model", "storageUri"},
+			{"spec", "predictor", "sklearn", "storageUri"},
+		} {
+			t.Run(path[2], func(t *testing.T) {
+				u := minimalKServeISVC("ns", "isvc")
+				_ = unstructured.SetNestedField(u.Object, "gs://bucket/served", path...)
+				want := scrape(t, u, DefaultV1Config())
+
+				setContainers(u, container("metrics", "vllm/vllm-openai:v0.6.3",
+					[]interface{}{"--model", "org/not-served"}, envVar("STORAGE_URI", "gs://bucket/not-served")))
+				got := scrape(t, u, DefaultV1Config())
+				if !reflect.DeepEqual(got.Components, want.Components) || len(got.Errors) != 0 {
+					t.Errorf("components = %+v, errors = %v, want the predictor's alone: %+v",
+						got.Components, got.Errors, want.Components)
+				}
+			})
+		}
+	})
+
+	t.Run("wrong types recorded", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			value   interface{}
+			wantErr string
+		}{
+			{"containers not a list", "vllm/vllm-openai:v0.6.3",
+				"spec.predictor.containers: not a list (string); skipped"},
+			{"a container that is not an object", []interface{}{"vllm/vllm-openai:v0.6.3"},
+				"spec.predictor: containers are not a PodSpec: "},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				u := minimalKServeISVC("ns", "isvc")
+				_ = unstructured.SetNestedField(u.Object, tc.value, "spec", "predictor", "containers")
+				got := scrape(t, u, DefaultV1Config())
+				if len(got.Errors) != 1 || !strings.HasPrefix(got.Errors[0].Error(), tc.wantErr) {
+					t.Errorf("errors = %v, want one starting %q", got.Errors, tc.wantErr)
+				}
+				if len(got.Components) != 0 {
+					t.Errorf("components = %+v, want none", got.Components)
+				}
+			})
+		}
+	})
+
+	t.Run("no containers", func(t *testing.T) {
+		u := minimalKServeISVC("ns", "isvc")
+		setContainers(u)
+		got := scrape(t, u, DefaultV1Config())
+		if len(got.Components) != 0 || len(got.Errors) != 0 {
+			t.Errorf("components = %+v, errors = %v, want neither", got.Components, got.Errors)
+		}
+	})
 }
