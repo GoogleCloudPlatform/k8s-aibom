@@ -14,6 +14,13 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Changed
 
+- **Training Jobs running TensorFlow's own image are recognised.** A
+  Job or CronJob running `tensorflow/tensorflow` is now category
+  `training` with a `tensorflow` component, as one running
+  `pytorch/pytorch` already was. `tensorflow/serving`,
+  `tensorflow/build` and `tensorflow/tfx` stay unmatched by this
+  pattern.
+
 - **Training and evaluation dataset mounts name their storage.** A
   dataset component recorded only the mount's name and path, so jobs
   reading different PVCs at `/data` looked the same. It now also carries

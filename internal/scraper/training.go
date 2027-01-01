@@ -43,9 +43,14 @@ type TrainingImagePattern struct {
 // rayproject/ray_arrow_manylinux1_x86_64_base are dependency and build
 // base images. Ray's ML and LLM images (rayproject/ray-ml,
 // rayproject/ray-llm) and Accelerate's earlier huggingface/accelerate-cpu
-// and huggingface/accelerate-gpu repositories are matched.
+// and huggingface/accelerate-gpu repositories are matched. In the
+// tensorflow namespace only tensorflow/tensorflow is the framework:
+// tensorflow/serving is an inference server (a runtime pattern),
+// tensorflow/build a build environment and tensorflow/tfx a pipeline
+// toolkit.
 var DefaultTrainingImagePatterns = []TrainingImagePattern{
 	{Name: "pytorch", Pattern: regexp.MustCompile(`^pytorch/pytorch(?:[:@]|$)`)},
+	{Name: "tensorflow", Pattern: regexp.MustCompile(`^tensorflow/tensorflow(?:[:@]|$)`)},
 	{Name: "kuberay", Pattern: regexp.MustCompile(`^rayproject/ray(?:-(?:ml|llm))?(?:[:@]|$)`)},
 	{Name: "jax", Pattern: regexp.MustCompile(`^ghcr\.io/google/jax(?:[:@]|$)`)},
 	{Name: "accelerate", Pattern: regexp.MustCompile(`^huggingface/accelerate(?:-(?:cpu|gpu))?(?:[:@]|$)`)},

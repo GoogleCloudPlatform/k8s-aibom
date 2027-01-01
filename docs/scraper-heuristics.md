@@ -15,7 +15,7 @@ The controller runs a set of specialized scrapers over each workload. Every scra
 1. **Inference (`inference.spec`)**: Matches recognized LLM serving runtimes (e.g., vLLM, Triton).
 2. **Vector Databases (`vectordb.spec`)**: Matches known RAG storage engines (e.g., Milvus, Qdrant).
 3. **Agent Frameworks (`agent.spec`)**: Matches low-code agent UIs (e.g., Langflow) or environment telemetry signatures (e.g., `LANGCHAIN_TRACING_V2`).
-4. **Training & Fine-Tuning (`training.spec`)**: Matches known training frameworks (e.g., PyTorch, KubeRay) or MLOps signatures (e.g., `WANDB_API_KEY`).
+4. **Training & Fine-Tuning (`training.spec`)**: Matches known training frameworks (e.g., PyTorch, TensorFlow, KubeRay) or MLOps signatures (e.g., `WANDB_API_KEY`).
 5. **Evaluations (`eval.spec`)**: Matches evaluation jobs (e.g., lm-eval, Ragas).
 
 When more than one scraper reports a category, the workload takes the one with the highest priority, whatever the order above: `agent`, then `training`, then `evaluation`, then `vector-database`, then `inference`. A vLLM Deployment that also sets `LANGCHAIN_TRACING_V2` is categorized `agent`, and its BOM lists both the vLLM runtime and the LangChain framework. A workload that no scraper gives a category is categorized `inference`.
