@@ -183,6 +183,11 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 - Add `kubectl aibom --version` to report the plugin's build version (#403).
 
+- **Ray Serve LLM image pattern.** `rayproject/ray-llm`, the image Ray
+  builds for Ray Serve LLM and KubeRay's LLM serve samples run,
+  attributes as runtime `ray-serve`, like `rayproject/ray` and
+  `rayproject/ray-ml`. Other `rayproject/ray-*` names stay unmatched.
+
 ### Removed
 
 - The Cloud Shell tutorial (`.cloudshell/`), which was pinned to v1.0.0 and

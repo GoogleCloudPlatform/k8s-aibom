@@ -357,7 +357,19 @@ func TestInferenceConfig_DetectRuntime(t *testing.T) {
 		{"ollama/ollama-extra:1", ""},
 		{"rayproject/ray:latest", "ray-serve"},
 		{"rayproject/ray-ml:2.52.0", "ray-serve"},
-		{"rayproject/ray-llm:latest", ""},
+		// rayproject/ray-llm is the image Ray builds for Ray Serve LLM
+		// (KubeRay's ray-service.llm-serve.yaml). Release, nightly, arm64,
+		// bare and digest forms match; other rayproject/ray-* names and a
+		// name-prefix lookalike stay quiet.
+		{"rayproject/ray-llm:2.52.0-py311-cu128", "ray-serve"},
+		{"rayproject/ray-llm:2.61.0-extra-py312-cu130-aarch64", "ray-serve"},
+		{"rayproject/ray-llm:nightly-py312-cu130", "ray-serve"},
+		{"rayproject/ray-llm", "ray-serve"},
+		{"rayproject/ray-llm@" + testFullDigest, "ray-serve"},
+		{"rayproject/ray-llm-extra:2.52.0", ""},
+		{"rayproject/ray-llms:2.52.0", ""},
+		{"rayproject/ray-deps:latest", ""},
+		{"otheruser/ray-llm:2.52.0", ""},
 		{"ray-project/ray:latest", ""},
 		{"foo/bar:tag", ""},
 
