@@ -199,6 +199,15 @@ All notable changes to k8s-aibom are documented here. The format follows
 
 ### Fixed
 
+- **OpenVINO Model Server, TensorFlow Serving and KServe's Triton
+  runtime lost their model.** The three were attributed as runtimes
+  with no model, because each takes it through a flag of its own:
+  `--model_path` (OpenVINO Model Server), `--model_base_path`
+  (TensorFlow Serving) and `--model-store`, Triton's other name for
+  `--model-repository`. These are now read for that runtime only, on
+  its own command line, as `declared`. `--model_name` stays unread: it
+  is the name the model is served under.
+
 - **The model is found for the ways vLLM, llama.cpp, Ollama and the
   Hugging Face servers are started in their own documentation.** A
   model was read only from an allowlisted `--flag value` pair in the

@@ -59,8 +59,10 @@ type invocation struct {
 
 // runtimeBinaries are the programs that take a runtime's own flags.
 var runtimeBinaries = map[string][]string{
-	"llama.cpp": {"llama-server", "llama-cli", "llama-completion", "server"},
-	"triton":    {"tritonserver"},
+	"llama.cpp":             {"llama-server", "llama-cli", "llama-completion", "server"},
+	"triton":                {"tritonserver"},
+	"openvino-model-server": {"ovms"},
+	"tensorflow-serving":    {"tensorflow_model_server"},
 }
 
 // runtimeFlags are flags that name a model for one runtime only. They
@@ -68,9 +70,17 @@ var runtimeBinaries = map[string][]string{
 // module flag, curl's timeout and mkdir's mode): they are read after one
 // of the runtime's binaries, or in the args of a container of that
 // runtime that sets no command.
+//
+// The underscore spellings are how OpenVINO Model Server and TensorFlow
+// Serving take the place their one model is read from, and --model-store
+// is Triton's other name for --model-repository (KServe's Triton runtime
+// uses it). Each runtime's --model_name is the name the model is served
+// under and is left out.
 var runtimeFlags = map[string][]string{
-	"llama.cpp": {"-m", "-hf", "-hfr", "--hf-repo", "-mu", "--model-url"},
-	"triton":    {"--load-model"},
+	"llama.cpp":             {"-m", "-hf", "-hfr", "--hf-repo", "-mu", "--model-url"},
+	"triton":                {"--load-model", "--model-store"},
+	"openvino-model-server": {"--model_path"},
+	"tensorflow-serving":    {"--model_base_path"},
 }
 
 // runtimeFileFlags name the file of a repository model (llama.cpp's

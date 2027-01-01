@@ -274,7 +274,7 @@ deployment chart, and each has a test.
 | A shell wrapper | `command: ["/bin/sh", "-c"]`, `args: ["vllm serve <model> --port 8000"]` (vLLM `docs/deployment/k8s.md`) | any container: the script is split into its commands, and the allowlisted flags and the forms in this table are read in each |
 | The container's `command` | `command: ["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "<model>"]` | any container: the allowlisted flags |
 | A post-start hook | `lifecycle.postStart.exec.command` running `ollama pull <model>` (the ollama-helm chart) | as a command or a shell script, above |
-| A runtime's own flags | llama.cpp `-m`, `-hf`, `-hfr`, `--hf-repo`, `-mu`, `--model-url`; Triton `--load-model` | that runtime only, and only on the runtime's own command line: after its binary (`llama-server`, `tritonserver`), or in `args` when the container sets no `command`. `-m` is also Python's module flag, curl's timeout and mkdir's mode |
+| A runtime's own flags | llama.cpp `-m`, `-hf`, `-hfr`, `--hf-repo`, `-mu`, `--model-url`; Triton `--load-model`, `--model-store`; OpenVINO Model Server `--model_path`; TensorFlow Serving `--model_base_path` | that runtime only, and only on the runtime's own command line: after its binary (`llama-server`, `tritonserver`), or in `args` when the container sets no `command`. `-m` is also Python's module flag, curl's timeout and mkdir's mode |
 | A runtime's own variable | `MODEL_ID` for text-generation-inference and text-embeddings-inference | that runtime only, and not when the args already name the same model |
 
 `LLAMA_ARG_MODEL`, `LLAMA_ARG_HF_REPO` and `LLAMA_ARG_MODEL_URL` are on
