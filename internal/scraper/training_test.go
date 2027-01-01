@@ -342,6 +342,12 @@ func TestTrainingSpecScraper_ImageNameBoundary(t *testing.T) {
 		{"pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime", "pytorch"},
 		{"pytorch/pytorch" + digest, "pytorch"},
 		{"pytorch/pytorch", "pytorch"},
+		{"tensorflow/tensorflow:2.22.1-gpu", "tensorflow"},
+		{"tensorflow/tensorflow:2.22.0rc1", "tensorflow"},
+		{"tensorflow/tensorflow:nightly-gpu", "tensorflow"},
+		{"tensorflow/tensorflow" + digest, "tensorflow"},
+		{"tensorflow/tensorflow", "tensorflow"},
+		{"docker.io/tensorflow/tensorflow:latest-gpu", "tensorflow"},
 		{"rayproject/ray:2.52.0-py311-gpu", "kuberay"},
 		{"rayproject/ray" + digest, "kuberay"},
 		{"rayproject/ray-ml:2.9.0", "kuberay"},
@@ -369,6 +375,15 @@ func TestTrainingSpecScraper_ImageNameBoundary(t *testing.T) {
 		"pytorch/pytorch-binary-docker-image-ubuntu16.04:latest",
 		"rayproject/ray-deps:2.8.1.2023-12-07-py311-gpu-aarch64",
 		"rayproject/ray_arrow_manylinux1_x86_64_base:latest",
+		// TensorFlow's inference server, build environment and pipeline
+		// toolkit share the namespace; the same name under another
+		// publisher or registry is not TensorFlow's image.
+		"tensorflow/serving:2.14.1",
+		"tensorflow/build:latest-python3.11",
+		"tensorflow/tfx:1.15.0",
+		"tensorflow/tensorflow-extra:latest",
+		"otheruser/tensorflow:2.22.1",
+		"gcr.io/tensorflow/tensorflow:2.22.1",
 		// Names that only start with the framework's.
 		"ghcr.io/google/jaxite:latest",
 		"huggingface/accelerate-docs:latest",

@@ -35,7 +35,7 @@ k8s-aibom recognizes workload kinds across the AI lifecycle and applies category
 
 **Vector databases and RAG infrastructure.** Workloads running Milvus, Qdrant, Weaviate, Chroma, pgvector, or Vespa. The controller records the vector store, identified from the container image, along with the workload's container images and, once resolved, their digests. Collections and other configuration inside the database are not read.
 
-**Training and fine-tuning jobs.** Kubernetes Jobs and CronJobs running PyTorch, KubeRay, JAX, or Hugging Face Accelerate images, or reporting to Weights & Biases (`WANDB_API_KEY`). The controller records the framework (and W&B) by name, without a version, and the dataset volume mounts: those named `dataset` or `training-data`, or mounted at `/data`.
+**Training and fine-tuning jobs.** Kubernetes Jobs and CronJobs running PyTorch, TensorFlow, KubeRay, JAX, or Hugging Face Accelerate images, or reporting to Weights & Biases (`WANDB_API_KEY`). The controller records the framework (and W&B) by name, without a version, and the dataset volume mounts: those named `dataset` or `training-data`, or mounted at `/data`.
 
 **Evaluation harnesses.** Jobs and CronJobs running `lm-evaluation-harness`, Ragas, or Trulens images. The controller records the evaluation framework and, as for training jobs, the dataset volume mounts. Benchmark suites and other harness arguments are not read.
 
