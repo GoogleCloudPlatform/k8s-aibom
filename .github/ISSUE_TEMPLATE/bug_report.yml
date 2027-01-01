@@ -41,6 +41,26 @@ body:
         - Other
     validations:
       required: true
+  - type: dropdown
+    id: installed-via
+    attributes:
+      label: Installed as part of
+      description: If a distribution installed k8s-aibom for you, say which.
+      options:
+        - Installed directly
+        - NVIDIA AI Cluster Runtime (AICR)
+        - KubeAI
+        - vLLM production-stack
+        - Google Cloud Cluster Toolkit
+        - Other
+  - type: input
+    id: environment
+    attributes:
+      label: Where it runs (optional)
+      description: >
+        Test, staging or production, and roughly how many namespaces are
+        opted in. It helps us judge the impact of a bug and what to test.
+      placeholder: "e.g. production, 4 namespaces opted in"
   - type: textarea
     id: what-happened
     attributes:
