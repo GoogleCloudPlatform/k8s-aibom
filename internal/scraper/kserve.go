@@ -22,7 +22,19 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+)
+
+// kserveContainerName is the name KServe gives the serving container of
+// a custom predictor (constants.InferenceServiceContainerName), and
+// kserveStorageURIEnv the variable on that container from which KServe
+// takes the model to download, as storageUri does for the other
+// predictors (constants.CustomSpecStorageUriEnvVarKey).
+const (
+	kserveContainerName = "kserve-container"
+	kserveStorageURIEnv = "STORAGE_URI"
 )
 
 // kserveHandledKinds enumerates the WorkloadKinds this scraper handles.
@@ -70,6 +82,12 @@ var kserveFrameworkPredictors = []string{
 //     model, args and env as above
 //     (KServe allows one predictor: when more than one of model and
 //     these fields is set, an error is recorded and none is read)
+//   - spec.predictor.containers              → a custom predictor, read
+//     only when neither model nor a framework field is set: the
+//     containers go through the extraction a Deployment's containers
+//     get (runtime from the image pattern, Inferred; models from args,
+//     env and the command), and STORAGE_URI on the serving container
+//     is the model KServe downloads for it
 //   - spec.predictor.serviceAccountName      → IAM identity
 //   - metadata.annotations (model.k8saibom.dev/*)  → additional model claims
 //
@@ -87,6 +105,7 @@ var kserveFrameworkPredictors = []string{
 // kserve Go module is significant. See docs/external-crd-versions.md
 // for the rationale and migration plan.
 type KServeInferenceServiceScraper struct {
+	inner    *InferenceSpecScraper
 	verifier SignatureVerifier
 	now      func() time.Time
 }
@@ -98,6 +117,7 @@ func NewKServeInferenceServiceScraper(verifier SignatureVerifier) *KServeInferen
 		verifier = NoopVerifier{}
 	}
 	return &KServeInferenceServiceScraper{
+		inner:    NewInferenceSpecScraper(verifier),
 		verifier: verifier,
 		now:      time.Now,
 	}
@@ -199,7 +219,8 @@ func (s *KServeInferenceServiceScraper) extractPredictor(u *unstructured.Unstruc
 	// KServe allows one predictor. With more than one set, nothing here
 	// says which one serves, and recording them all would pair one's
 	// models with another's runtime.
-	if set := kservePredictorsSet(u); len(set) > 1 {
+	set := kservePredictorsSet(u)
+	if len(set) > 1 {
 		inputs.Errors = append(inputs.Errors,
 			fmt.Errorf("spec.predictor: more than one predictor set (%s); skipped", strings.Join(set, ", ")))
 		return nil
@@ -210,6 +231,13 @@ func (s *KServeInferenceServiceScraper) extractPredictor(u *unstructured.Unstruc
 	runtimeRef := kserveString(u, inputs, "spec", "predictor", "model", "runtime")
 	storageUri := kserveString(u, inputs, "spec", "predictor", "model", "storageUri")
 	serviceAccountName := kserveString(u, inputs, "spec", "predictor", "serviceAccountName")
+
+	// With neither model nor a framework field, the containers are the
+	// predictor. Beside one of those they are sidecars, or a second
+	// predictor KServe rejects, and are not read.
+	if len(set) == 0 {
+		out = append(out, s.extractCustomPredictor(u, inputs, cfg, serviceAccountName)...)
+	}
 
 	// Runtime application component, when modelFormat.name is declared.
 	// Confidence is Declared (not Inferred like InferenceSpecScraper's
@@ -380,6 +408,96 @@ func (s *KServeInferenceServiceScraper) extractFrameworkPredictor(u *unstructure
 		}
 	}
 	return append(out, models...)
+}
+
+// extractCustomPredictor reads spec.predictor.containers, a custom
+// predictor: the predictor embeds a PodSpec, and its containers are what
+// KServe runs. They go through the extraction a Deployment's containers
+// get, with locators under spec.predictor, so the runtime is Inferred
+// from the image pattern and the models come from args, env and the
+// command. Digests are not resolved from pod status (see the type's
+// comment); one written in the image reference is recorded.
+//
+// STORAGE_URI on the serving container is also read: KServe downloads
+// that model into the container, as it does for storageUri. The serving
+// container is the one named kserve-container, or the only one (KServe's
+// defaulting gives it that name).
+func (s *KServeInferenceServiceScraper) extractCustomPredictor(u *unstructured.Unstructured, inputs *BOMInputs, cfg *InferenceConfig, serviceAccountName string) []Component {
+	podSpec := map[string]interface{}{}
+	for _, field := range []string{"containers", "initContainers", "volumes"} {
+		v, present := nestedPresent(u.Object, "spec", "predictor", field)
+		if !present || v == nil {
+			continue
+		}
+		if _, ok := v.([]interface{}); !ok {
+			inputs.Errors = append(inputs.Errors,
+				fmt.Errorf("spec.predictor.%s: not a list (%T); skipped", field, v))
+			continue
+		}
+		podSpec[field] = v
+	}
+	if list, _ := podSpec["containers"].([]interface{}); len(list) == 0 {
+		return nil
+	}
+	var spec corev1.PodSpec
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(podSpec, &spec); err != nil {
+		inputs.Errors = append(inputs.Errors,
+			fmt.Errorf("spec.predictor: containers are not a PodSpec: %w; skipped", err))
+		return nil
+	}
+
+	const base = "spec.predictor"
+	scraped := &BOMInputs{}
+	s.inner.scrapePodSpecAt(scraped, &spec, nil, nil, cfg, base, base+".annotations")
+	inputs.Errors = append(inputs.Errors, scraped.Errors...)
+	out := scraped.Components
+
+	for i, c := range spec.Containers {
+		if c.Name != kserveContainerName && len(spec.Containers) != 1 {
+			continue
+		}
+		if cfg.IsModelEnvVarName(kserveStorageURIEnv) {
+			break // already read as an allowlisted variable
+		}
+		resolved, _ := resolveSpecEnv(c.Env)
+		for j, e := range c.Env {
+			if e.Name != kserveStorageURIEnv || !resolved[j].ok || resolved[j].value == "" {
+				continue
+			}
+			props := map[string]string{
+				"identity.confidence": "claimed",
+				"identity.source":     "kserve.storageUri",
+				"identity.envVarName": strings.Join(append([]string{e.Name}, resolved[j].refs...), ","),
+			}
+			if c.Name != "" {
+				props["container.name"] = c.Name
+			}
+			out = append(out, Component{
+				Type:       ComponentMLModel,
+				Name:       TruncateString(resolved[j].value, MaxComponentNameLength),
+				Confidence: ConfidenceInferred,
+				Evidence: Evidence{
+					Source:  SourceEnvVar,
+					Locator: fmt.Sprintf("%s.containers[%d].env[%d](%s)", base, i, j, e.Name),
+				},
+				Properties: props,
+			})
+		}
+		break
+	}
+
+	if serviceAccountName != "" {
+		for i := range out {
+			if out[i].Type != ComponentApplication && out[i].Type != ComponentMLModel {
+				continue
+			}
+			if out[i].Properties == nil {
+				out[i].Properties = map[string]string{}
+			}
+			out[i].Properties["kserve.serviceAccountName"] = serviceAccountName
+		}
+	}
+	return out
 }
 
 // kserveString reads the string at fields. A value that is present but

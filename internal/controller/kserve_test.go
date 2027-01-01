@@ -242,6 +242,55 @@ func TestIntegration_KServeInferenceService_ConflictingPredictors(t *testing.T) 
 	}
 }
 
+// TestIntegration_KServeInferenceService_CustomPredictor covers a custom
+// predictor, spec.predictor.containers with neither model nor a
+// framework field: the runtime comes from the image pattern and the
+// model from the container's args.
+func TestIntegration_KServeInferenceService_CustomPredictor(t *testing.T) {
+	env := startEnvTest(t)
+	ctx := context.Background()
+
+	nsName := "prod-kserve-custom"
+	isvcName := "vllm-custom"
+
+	mustCreateOptedInNamespace(t, env.k8sClient, ctx, nsName)
+	u := minimalUnstructuredISVC(nsName, isvcName)
+	_ = unstructured.SetNestedSlice(u.Object, []interface{}{map[string]interface{}{
+		"name":  "kserve-container",
+		"image": "vllm/vllm-openai:v0.6.3",
+		"args":  []interface{}{"--model", "meta-llama/Llama-3.1-8B-Instruct", "--port", "8080"},
+	}}, "spec", "predictor", "containers")
+	mustCreate(t, env.k8sClient, ctx, u)
+
+	aibomKey := types.NamespacedName{
+		Name:      AIBOMNameForWorkload("serving.kserve.io", "InferenceService", isvcName),
+		Namespace: nsName,
+	}
+	var got aibomv1beta1.AIBOM
+	eventually(t, 30*time.Second, 200*time.Millisecond, func() error {
+		if err := env.k8sClient.Get(ctx, aibomKey, &got); err != nil {
+			return fmt.Errorf("get AIBOM %s: %w", aibomKey, err)
+		}
+		if got.Status.Summary == nil {
+			return errors.New("status.summary not yet populated")
+		}
+		return nil
+	})
+
+	if got.Status.Summary.Runtime == nil {
+		t.Fatal("Summary.Runtime is nil; expected vllm from the container image")
+	}
+	if got.Status.Summary.Runtime.Name != "vllm" {
+		t.Errorf("Runtime.Name = %q, want %q", got.Status.Summary.Runtime.Name, "vllm")
+	}
+	if got.Status.Summary.Runtime.Confidence != "inferred" {
+		t.Errorf("Runtime.Confidence = %q, want %q (pattern-matched image)", got.Status.Summary.Runtime.Confidence, "inferred")
+	}
+	if len(got.Status.Summary.Models) != 1 || got.Status.Summary.Models[0].Identity != "meta-llama/Llama-3.1-8B-Instruct" {
+		t.Errorf("Summary.Models = %+v, want the one model from the args", got.Status.Summary.Models)
+	}
+}
+
 // kserveInferenceService returns a populated InferenceService
 // *unstructured.Unstructured ready for creation in envtest. Sets the
 // two main fields the scraper extracts.

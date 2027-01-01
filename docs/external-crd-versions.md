@@ -201,6 +201,8 @@ priority over adapter-only components. Omitted components are counted as
 | `spec.predictor.<framework>.runtimeVersion` | Runtime Component version |
 | `spec.predictor.<framework>.storageUri` | ML-model Component identity |
 | `spec.predictor.<framework>.args`, `spec.predictor.<framework>.env` | ML-model Components, as for `spec.predictor.model` |
+| `spec.predictor.containers` (with `initContainers`, `volumes`), only when neither `model` nor a framework field is set | A custom predictor: container Components, the runtime application Component from the image pattern (`inferred`), and ML-model Components from args, env and the command, as for a Deployment's containers |
+| `spec.predictor.containers[].env` (`STORAGE_URI`), on the container named `kserve-container` or the only container | ML-model Component identity (`inferred`): the model KServe downloads for a custom predictor |
 | `spec.predictor.serviceAccountName` | Recorded as `k8s-aibom:kserve:serviceAccountName` property |
 | `metadata.annotations` (`model.k8saibom.dev/*`) | Additional ML-model Components |
 
